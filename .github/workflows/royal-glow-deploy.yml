@@ -1,0 +1,82 @@
+name: Royal Glow deploy to Coolify
+
+on:
+  push:
+    branches: [prod]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: royal-glow-production
+  cancel-in-progress: false
+
+jobs:
+  queue:
+    if: github.repository == 'royalglowsalonspa/wacrm' && github.ref == 'refs/heads/prod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Queue the current prod commit through the signed Coolify webhook
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEPLOY_SECRET: ${{ secrets.COOLIFY_WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_SECRET" || { echo '::error::The production Coolify webhook secret is missing.'; exit 1; }
+          prod_head=$(gh api "repos/$GH_REPO/git/ref/heads/prod" --jq .object.sha)
+          if [ "$prod_head" != "$GITHUB_SHA" ]; then
+            echo 'A newer prod revision superseded this run.'
+            exit 0
+          fi
+          python3 - <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          payload = json.dumps({
+              "ref": "refs/heads/prod",
+              "after": os.environ["GITHUB_SHA"],
+              "repository": {"full_name": os.environ["GH_REPO"]},
+          }, separators=(",", ":")).encode()
+          signature = hmac.new(os.environ["DEPLOY_SECRET"].encode(), payload, hashlib.sha256).hexdigest()
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, request, file, code, message, headers, newurl):
+                  return None
+
+
+          request = urllib.request.Request(
+              "https://wacrm.theroyalglow.in/webhooks/source/github/events/manual",
+              data=payload,
+              headers={
+                  "Content-Type": "application/json",
+                  "X-GitHub-Event": "push",
+                  "X-GitHub-Delivery": f'{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}',
+                  "X-Hub-Signature-256": f"sha256={signature}",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.build_opener(NoRedirect).open(request, timeout=25) as response:
+                  result = json.load(response)
+          except (urllib.error.URLError, TimeoutError, ValueError) as error:
+              raise SystemExit(f"Coolify webhook failed: {type(error).__name__}") from None
+
+          if not isinstance(result, list) or not any(
+              row.get("status") == "success"
+              and row.get("application") == "WACRM"
+              and row.get("deployment_uuid")
+              for row in result if isinstance(row, dict)
+          ):
+              raise SystemExit("Coolify did not confirm a queued WACRM deployment.")
+          print(f'Coolify queued WACRM prod commit {os.environ["GITHUB_SHA"]}.')
+          PY
