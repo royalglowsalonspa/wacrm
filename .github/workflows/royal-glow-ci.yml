@@ -1,0 +1,186 @@
+name: Royal Glow CI
+
+on:
+  pull_request:
+    branches: [dev, prod]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Open sync pull request number
+        type: string
+        required: true
+      head_sha:
+        description: Exact sync branch revision to test
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: royal-glow-ci-${{ github.event.pull_request.number || inputs.pull_request }}
+  cancel-in-progress: false
+
+jobs:
+  inputs:
+    if: github.repository == 'royalglowsalonspa/wacrm' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merge: ${{ steps.pr.outputs.merge }}
+      head: ${{ steps.pr.outputs.head }}
+      base: ${{ steps.pr.outputs.base }}
+      migrations: ${{ steps.pr.outputs.migrations }}
+    steps:
+      - name: Validate and pin the PR merge candidate
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pull_request }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          for _ in {1..12}; do
+            pr=$(gh api "repos/$GH_REPO/pulls/$PR")
+            mergeable=$(jq -r '.mergeable' <<< "$pr")
+            if [ "$mergeable" != null ]; then break; fi
+            sleep 3
+          done
+          jq -e --arg sha "$EXPECTED_HEAD" --arg repo "$GH_REPO" '
+            .state == "open" and .base.repo.full_name == $repo and .head.sha == $sha
+          ' <<< "$pr" > /dev/null
+          base=$(jq -r '.base.ref' <<< "$pr")
+          case "$EVENT:$base" in
+            workflow_dispatch:dev)
+              jq -e --arg repo "$GH_REPO" '.head.repo.full_name == $repo and .head.ref == "sync/upstream"' <<< "$pr" > /dev/null
+              ;;
+            pull_request:prod)
+              jq -e --arg repo "$GH_REPO" '.head.repo.full_name == $repo and .head.ref == "dev"' <<< "$pr" > /dev/null
+              ;;
+            pull_request:dev) ;;
+            *) exit 1 ;;
+          esac
+          # Keep the validated head for the final status even if the PR conflicts.
+          echo "head=$EXPECTED_HEAD" >> "$GITHUB_OUTPUT"
+          test "$mergeable" = true
+          merge=$(jq -r '.merge_commit_sha' <<< "$pr")
+          [[ "$merge" =~ ^[a-f0-9]{40}$ ]]
+          {
+            echo "merge=$merge"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+          # JSON decoding keeps repository paths out of shell evaluation.
+          gh api --paginate "repos/$GH_REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[].filename' > changed-files.txt
+          changed=$(jq -r '.changed_files' <<< "$pr")
+          if [ "$changed" -ge 3000 ] || grep -q '^supabase/' changed-files.txt; then
+            echo 'migrations=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'migrations=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  application:
+    name: Royal Glow application checks
+    needs: inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-dummy-anon-key
+      NEXT_PUBLIC_SITE_URL: https://ci.example.invalid
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+      META_APP_SECRET: ci-dummy-meta-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.inputs.outputs.merge }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm ci && npm run typecheck
+        working-directory: mcp-server
+      - run: npm test
+      - run: npm run build
+
+  database:
+    name: Royal Glow migration replay
+    needs: inputs
+    if: needs.inputs.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.inputs.outputs.merge }}
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
+        with:
+          version: 2.113.0
+      - run: supabase db start
+      - run: supabase db reset --local --no-seed
+      - run: supabase db query --local --file supabase/ci/verify-schema.sql
+      - name: Check tenant write boundaries
+        run: |
+          set -euo pipefail
+          database=$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | sed -n '1p')
+          test -n "$database"
+          docker exec -i "$database" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/ci/tenant-write-checks.sql
+
+  release:
+    name: Royal Glow production gate
+    needs: [inputs, application, database]
+    if: always() && github.repository == 'royalglowsalonspa/wacrm' && github.event_name == 'pull_request' && github.base_ref == 'prod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      INPUTS_RESULT: ${{ needs.inputs.result }}
+      APP_RESULT: ${{ needs.application.result }}
+      DB_RESULT: ${{ needs.database.result }}
+    steps:
+      - name: Require a tested dev-to-prod PR
+        run: |
+          test "$INPUTS_RESULT" = success
+          test "$APP_RESULT" = success
+          case "$DB_RESULT" in success|skipped) ;; *) exit 1 ;; esac
+
+  upstream-status:
+    name: Report automatic upstream CI on the PR
+    needs: [inputs, application, database]
+    if: always() && github.repository == 'royalglowsalonspa/wacrm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && needs.inputs.outputs.head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.run_id }}
+      HEAD_SHA: ${{ needs.inputs.outputs.head }}
+      INPUTS_RESULT: ${{ needs.inputs.result }}
+      APP_RESULT: ${{ needs.application.result }}
+      DB_RESULT: ${{ needs.database.result }}
+    steps:
+      - name: Publish the dispatched integration result on the PR head
+        run: |
+          state=failure
+          if [ "$INPUTS_RESULT" = success ] && [ "$APP_RESULT" = success ]; then
+            case "$DB_RESULT" in success|skipped) state=success ;; esac
+          fi
+          gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" \
+            -f state="$state" -f context='Royal Glow upstream integration' \
+            -f target_url="https://github.com/$GH_REPO/actions/runs/$RUN" --silent

@@ -13,6 +13,8 @@
  *   2. Add an entry below. The order here drives the picker grid.
  */
 
+import { brand } from "./brand";
+
 export const THEME_IDS = [
   "violet",
   "emerald",
@@ -23,7 +25,7 @@ export const THEME_IDS = [
 
 export type ThemeId = (typeof THEME_IDS)[number];
 
-export const DEFAULT_THEME: ThemeId = "violet";
+export const DEFAULT_THEME: ThemeId = brand.defaultTheme;
 
 export const STORAGE_KEY = "wacrm.theme";
 
