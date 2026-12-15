@@ -32,3 +32,9 @@ The old [Royal Glow deployment archive](https://github.com/royalglowsalonspa/wac
 5. If the application rollback is schema compatible, redeploy the last healthy production image in Coolify, then open a reviewed revert PR so Git again reflects the deployed revision. Use the tested Supabase restore procedure for schema or data incidents with a coordinated downtime window. Back up the database, private media, and encryption keys together.
 
 Keep brand metadata and the monogram in [src/lib/brand.ts](src/lib/brand.ts). Keep feature changes at the application's existing module boundaries. The stored user-selected themes and upstream localization remain available.
+
+## Salon booking synchronization
+
+The [n8n workflow export](ops/n8n/royal-glow-booking-sync.json) reads the scoped website booking view every five minutes. Import it into production n8n after the reviewed release is healthy. Bind the existing read-only Neon credential and a WACRM API key with only `bookings:sync`. The endpoint writes booking deals to the `Salon Bookings` pipeline and requires the `Booking details received` and `Appointment confirmed` stages. It uses the booking identifier and revision to make retries safe. The workflow passes appointment details and booking references and leaves contact association to the CRM.
+
+Apply the accompanying backward-compatible migration after an encrypted backup and a restore check. The first published run considers upcoming active bookings. Later runs process new revisions and replay two minutes of the source change window. The cursor advances only after WACRM acknowledges every booking in a page. WACRM ignores exact replays and older revisions and reports conflicting revisions. For rollback, disable the n8n workflow before reverting the application release.
