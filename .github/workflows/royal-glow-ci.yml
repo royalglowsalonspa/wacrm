@@ -139,6 +139,13 @@ jobs:
           database=$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | sed -n '1p')
           test -n "$database"
           docker exec -i "$database" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/ci/tenant-write-checks.sql
+      - name: Check booking contact matching
+        if: ${{ hashFiles('supabase/ci/booking-contact-checks.sql') != '' }}
+        run: |
+          set -euo pipefail
+          database=$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | sed -n '1p')
+          test -n "$database"
+          docker exec -i "$database" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/ci/booking-contact-checks.sql
 
   release:
     name: Royal Glow production gate

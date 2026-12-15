@@ -1,0 +1,226 @@
+{
+  "name": "Royal Glow production booking sync",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "61bf96b7-bd70-4cfe-b254-381644950192",
+      "name": "Every five minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const state = $getWorkflowStaticData('global');\nconst window = state.window;\nconst completed = state.completedThrough;\nreturn [{ json: {\n  cursorTime: window?.cursorTime ?? (completed\n    ? new Date(Date.parse(completed) - 120000).toISOString()\n    : '1970-01-01T00:00:00Z'),\n  cursorId: window?.cursorId ?? '',\n  upper: window?.upper ?? '',\n  initial: !completed,\n} }];"
+      },
+      "id": "53b313b2-152d-460a-a4ba-9c635a9faf25",
+      "name": "Initialize booking cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH bounds AS (\n  SELECT COALESCE(NULLIF($3::text, '')::timestamptz, statement_timestamp() - interval '10 seconds') AS upper_time\n),\npage AS (\n  SELECT f.booking_id, f.booking_reference, f.branch_id, f.status,\n    f.customer_phone, f.customer_name,\n    f.booking_date::text AS booking_date_ist,\n    f.start_time::text AS start_time_ist,\n    f.end_time::text AS end_time_ist,\n    to_char(f.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at_utc\n  FROM royal_glow_integration.booking_contact_feed AS f\n  CROSS JOIN bounds\n  WHERE (f.updated_at, f.booking_id) > ($1::timestamptz, COALESCE($2::text, ''))\n    AND f.updated_at <= bounds.upper_time\n    AND (NOT $4::boolean OR (\n      f.booking_date >= (bounds.upper_time AT TIME ZONE 'Asia/Kolkata')::date\n      AND f.status IN ('pending', 'confirmed', 'in_progress', 'rescheduled')\n    ))\n  ORDER BY f.updated_at, f.booking_id\n  LIMIT 50\n)\nSELECT\n  to_char((SELECT upper_time FROM bounds) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS upper,\n  COALESCE(jsonb_agg(page ORDER BY updated_at_utc, booking_id), '[]'::jsonb) AS rows\nFROM page;",
+        "options": {
+          "queryReplacement": "={{ [$json.cursorTime, $json.cursorId, $json.upper, $json.initial] }}"
+        }
+      },
+      "id": "1f52ad84-57d1-463f-9a25-883cd2ed73c2",
+      "name": "Read Neon booking page",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0a25dbf9-4689-40e6-803c-50372f68f047",
+              "leftValue": "={{ $json.rows.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "89b0e502-66ea-47a6-beb7-ca0d8113bbdf",
+      "name": "Page has bookings",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.first().json.rows;\nreturn rows.map(json => ({ json }));"
+      },
+      "id": "faea04e2-c7b5-4c46-af17-87b4f034bb73",
+      "name": "Split booking snapshots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://wacrm.theroyalglow.in/api/v1/booking-sync",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "id": "6f996fcf-4f2f-4157-b3db-fe48067e80bb",
+      "name": "Write WACRM booking deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const page = $('Read Neon booking page').first().json;\nconst outcomes = $input.all();\nconst accepted = new Set(['created', 'updated', 'unchanged', 'stale']);\nif (page.rows.length && (outcomes.length !== page.rows.length\n  || outcomes.some(({ json }) => !accepted.has(json.data?.result)))) {\n  throw new Error('WACRM did not acknowledge the entire booking page.');\n}\nconst state = $getWorkflowStaticData('global');\nif (page.rows.length === 50) {\n  const last = page.rows.at(-1);\n  state.window = { cursorTime: last.updated_at_utc, cursorId: last.booking_id, upper: page.upper };\n} else {\n  state.completedThrough = page.upper;\n  delete state.window;\n}\nreturn [{ json: { processed: page.rows.length, scanComplete: !state.window } }];"
+      },
+      "id": "73fc4fa2-4d1d-4155-843b-81c84cde5eba",
+      "name": "Advance confirmed cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every five minutes": {
+      "main": [
+        [
+          {
+            "node": "Initialize booking cursor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize booking cursor": {
+      "main": [
+        [
+          {
+            "node": "Read Neon booking page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Neon booking page": {
+      "main": [
+        [
+          {
+            "node": "Page has bookings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page has bookings": {
+      "main": [
+        [
+          {
+            "node": "Split booking snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Advance confirmed cursor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split booking snapshots": {
+      "main": [
+        [
+          {
+            "node": "Write WACRM booking deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write WACRM booking deal": {
+      "main": [
+        [
+          {
+            "node": "Advance confirmed cursor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "executionTimeout": 240,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}
