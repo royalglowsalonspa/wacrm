@@ -42,7 +42,7 @@ REVOKE ALL ON FUNCTION public.protect_royal_glow_booking_fields() FROM PUBLIC, a
 CREATE FUNCTION public.royal_glow_sync_booking(
     p_account_id uuid, p_user_id uuid, p_booking_id text, p_reference text,
     p_branch_id text, p_status text, p_booking_date date, p_start time,
-    p_end time, p_revision timestamptz
+    p_end time, p_revision timestamptz, p_phone text DEFAULT NULL, p_name text DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -56,6 +56,8 @@ DECLARE
     deal_title text;
     deal_status text;
     stage_name text;
+    target_contact uuid;
+    same_revision boolean := false;
 BEGIN
     IF NOT EXISTS (
         SELECT FROM public.profiles
@@ -78,7 +80,8 @@ BEGIN
         'booking_date', p_booking_date, 'start_time', p_start, 'end_time', p_end
     );
     SELECT * INTO previous FROM public.deals
-    WHERE account_id = p_account_id AND royal_glow_booking_id = p_booking_id;
+    WHERE account_id = p_account_id AND royal_glow_booking_id = p_booking_id
+    FOR UPDATE;
 
     IF FOUND THEN
         IF previous.royal_glow_booking_reference <> p_reference
@@ -87,8 +90,9 @@ BEGIN
         END IF;
         IF previous.royal_glow_booking_revision > p_revision THEN RETURN 'stale'; END IF;
         IF previous.royal_glow_booking_revision = p_revision THEN
-            RETURN CASE WHEN previous.royal_glow_booking_snapshot = current_snapshot
-                THEN 'unchanged' ELSE 'conflict' END;
+            IF previous.royal_glow_booking_snapshot <> current_snapshot THEN RETURN 'conflict'; END IF;
+            IF previous.contact_id IS NOT NULL OR p_phone IS NULL THEN RETURN 'unchanged'; END IF;
+            same_revision := true;
         END IF;
     END IF;
 
@@ -106,23 +110,50 @@ BEGIN
     WHERE pipeline_id = pipeline AND name = stage_name
     HAVING count(*) = 1;
     IF stage IS NULL THEN RETURN 'configuration_missing'; END IF;
+    IF previous.id IS NOT NULL AND previous.pipeline_id <> pipeline THEN RETURN 'conflict'; END IF;
+
+    -- Only link an unassigned deal. A matching CRM contact keeps its current name and phone.
+    target_contact := previous.contact_id;
+    IF target_contact IS NULL AND p_phone ~ '^91[6-9][0-9]{9}$' THEN
+        SELECT id INTO target_contact FROM public.contacts
+        WHERE account_id = p_account_id AND phone_normalized = p_phone
+        FOR KEY SHARE;
+        IF target_contact IS NULL THEN
+            INSERT INTO public.contacts (account_id, user_id, phone, name)
+                VALUES (p_account_id, p_user_id, p_phone, NULLIF(left(btrim(p_name),120),''))
+            ON CONFLICT (account_id, phone_normalized) WHERE phone_normalized <> '' DO NOTHING
+            RETURNING id INTO target_contact;
+            IF target_contact IS NULL THEN
+                SELECT id INTO STRICT target_contact FROM public.contacts
+                WHERE account_id = p_account_id AND phone_normalized = p_phone
+                FOR KEY SHARE;
+            END IF;
+        END IF;
+    END IF;
+
+    IF same_revision THEN
+        IF target_contact IS NULL THEN RETURN 'unchanged'; END IF;
+        UPDATE public.deals SET contact_id = target_contact
+        WHERE id = previous.id AND account_id = p_account_id;
+        RETURN 'updated';
+    END IF;
 
     deal_title := format('Booking %s · %s %s IST', p_reference,
         to_char(p_booking_date, 'YYYY-MM-DD'), left(p_start::text, 5));
     IF previous.id IS NULL THEN
         INSERT INTO public.deals (
-            account_id, user_id, pipeline_id, stage_id, title, currency, status, expected_close_date,
+            account_id, user_id, pipeline_id, stage_id, contact_id, title, currency, status, expected_close_date,
             royal_glow_booking_id, royal_glow_booking_reference, royal_glow_booking_revision,
             royal_glow_booking_snapshot
         ) VALUES (
-            p_account_id, p_user_id, pipeline, stage, deal_title, 'INR', deal_status, p_booking_date,
+            p_account_id, p_user_id, pipeline, stage, target_contact, deal_title, 'INR', deal_status, p_booking_date,
             p_booking_id, p_reference, p_revision, current_snapshot
         );
         RETURN 'created';
     END IF;
 
     UPDATE public.deals SET title = deal_title, stage_id = stage,
-        status = deal_status, expected_close_date = p_booking_date,
+        status = deal_status, expected_close_date = p_booking_date, contact_id = target_contact,
         royal_glow_booking_revision = p_revision, royal_glow_booking_snapshot = current_snapshot
     WHERE id = previous.id AND account_id = p_account_id AND pipeline_id = pipeline;
     IF NOT FOUND THEN RETURN 'conflict'; END IF;
@@ -131,7 +162,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.royal_glow_sync_booking(uuid,uuid,text,text,text,text,date,time,time,timestamptz)
+REVOKE ALL ON FUNCTION public.royal_glow_sync_booking(uuid,uuid,text,text,text,text,date,time,time,timestamptz,text,text)
     FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.royal_glow_sync_booking(uuid,uuid,text,text,text,text,date,time,time,timestamptz)
+GRANT EXECUTE ON FUNCTION public.royal_glow_sync_booking(uuid,uuid,text,text,text,text,date,time,time,timestamptz,text,text)
     TO service_role;

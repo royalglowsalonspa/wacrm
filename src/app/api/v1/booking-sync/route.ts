@@ -10,6 +10,7 @@ const bookingReference = /^BK-[A-Z0-9-]{1,79}$/;
 const calendarDate = /^\d{4}-\d{2}-\d{2}$/;
 const localTime = /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+const bookingMobile = /^\+91[6-9]\d{9}$/;
 
 function isValidDate(value: string) {
   const date = new Date(value);
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     }
 
     const { booking_id, booking_reference, branch_id, status, booking_date_ist,
-      start_time_ist, end_time_ist, updated_at_utc } = body as Record<string, unknown>;
+      start_time_ist, end_time_ist, updated_at_utc, customer_phone, customer_name } = body as Record<string, unknown>;
     if (
       typeof booking_id !== 'string' || !identifier.test(booking_id) ||
       typeof booking_reference !== 'string' || !bookingReference.test(booking_reference) ||
@@ -50,6 +51,12 @@ export async function POST(request: Request) {
       throw badRequest('The booking snapshot has invalid fields.');
     }
 
+    const phone = typeof customer_phone === 'string' && bookingMobile.test(customer_phone)
+      ? customer_phone.slice(1) : null;
+    const name = phone && typeof customer_name === 'string'
+      ? Array.from(customer_name.replace(/\p{Cc}/gu, ' ').trim()).slice(0, 120).join('') || null
+      : null;
+
     const { data, error } = await supabase.rpc('royal_glow_sync_booking', {
       p_account_id: accountId,
       p_user_id: createdBy,
@@ -61,6 +68,8 @@ export async function POST(request: Request) {
       p_start: start_time_ist,
       p_end: end_time_ist,
       p_revision: updated_at_utc,
+      p_phone: phone,
+      p_name: name,
     });
     if (error) return fail('internal', 'The booking could not be synchronized.', 500);
     if (data === 'conflict') return fail('booking_conflict', 'The booking revision conflicts with a saved snapshot.', 409);
