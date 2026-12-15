@@ -127,7 +127,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const page = $('Read Neon booking page').first().json;\nconst outcomes = $input.all();\nconst accepted = new Set(['created', 'updated', 'unchanged', 'stale', 'removed']);\nif (page.rows.length && (outcomes.length !== page.rows.length\n  || outcomes.some(({ json }) => !accepted.has(json.data?.result)))) {\n  throw new Error('WACRM did not acknowledge the entire booking page.');\n}\nconst state = $getWorkflowStaticData('global');\nif (page.rows.length === 50) {\n  const last = page.rows.at(-1);\n  state.window = { cursorTime: last.updated_at_utc, cursorId: last.booking_id, upper: page.upper };\n} else {\n  state.completedThrough = page.upper;\n  delete state.window;\n}\nreturn [{ json: { processed: page.rows.length, scanComplete: !state.window } }];"
+        "jsCode": "const page = $('Read Neon booking page').first().json;\nconst outcomes = $input.all();\nconst accepted = new Set(['created', 'updated', 'unchanged', 'stale']);\nif (page.rows.length && (outcomes.length !== page.rows.length\n  || outcomes.some(({ json }) => !accepted.has(json.data?.result)))) {\n  throw new Error('WACRM did not acknowledge the entire booking page.');\n}\nconst state = $getWorkflowStaticData('global');\nif (page.rows.length === 50) {\n  const last = page.rows.at(-1);\n  state.window = { cursorTime: last.updated_at_utc, cursorId: last.booking_id, upper: page.upper };\n} else {\n  state.completedThrough = page.upper;\n  delete state.window;\n}\nreturn [{ json: { processed: page.rows.length, scanComplete: !state.window } }];"
       },
       "id": "73fc4fa2-4d1d-4155-843b-81c84cde5eba",
       "name": "Advance confirmed cursor",

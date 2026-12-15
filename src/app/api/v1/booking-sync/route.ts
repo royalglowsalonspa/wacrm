@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     if (data === 'conflict') return fail('booking_conflict', 'The booking revision conflicts with a saved snapshot.', 409);
     if (data === 'configuration_missing') return fail('unavailable', 'The Salon Bookings pipeline needs attention.', 503);
     if (data === 'forbidden') return fail('forbidden', 'This key needs an active workspace member.', 403);
-    if (!['created', 'updated', 'unchanged', 'stale', 'removed'].includes(data)) {
+    if (!['created', 'updated', 'unchanged', 'stale'].includes(data)) {
       return fail('internal', 'The booking could not be synchronized.', 500);
     }
     return ok({ result: data }, data === 'created' ? 201 : 200);
