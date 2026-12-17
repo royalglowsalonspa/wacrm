@@ -67,6 +67,7 @@ jobs:
           import hmac
           import json
           import os
+          import re
           import urllib.error
           import urllib.request
 
@@ -100,12 +101,19 @@ jobs:
           except (urllib.error.URLError, TimeoutError, ValueError) as error:
               raise SystemExit(f"Coolify webhook failed: {type(error).__name__}") from None
 
-          if not isinstance(result, list) or not any(
-              row.get("status") == "success"
-              and row.get("application") == "WACRM"
-              and row.get("deployment_uuid")
-              for row in result if isinstance(row, dict)
-          ):
-              raise SystemExit("Coolify did not confirm a queued WACRM deployment.")
+          # The repository, branch and app's signing secret scope the webhook.
+          # The display name is independent of the application identity.
+          def deployment_id(row):
+              if not isinstance(row, dict) or row.get("status") != "success":
+                  return None
+              identifier = row.get("deployment_uuid")
+              if isinstance(identifier, str) and re.fullmatch(r"[a-zA-Z0-9-]{7,64}", identifier):
+                  return identifier
+              return None
+
+
+          acknowledgments = [deployment_id(row) for row in result] if isinstance(result, list) else []
+          if len(acknowledgments) != 1 or not acknowledgments[0]:
+              raise SystemExit("Coolify did not confirm exactly one queued WACRM deployment.")
           print(f'Coolify queued WACRM prod commit {os.environ["GITHUB_SHA"]}.')
           PY
