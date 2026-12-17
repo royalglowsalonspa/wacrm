@@ -39,7 +39,8 @@ jobs:
         run: |
           set -euo pipefail
           package=trivy_0.77.0_Linux-ARM64.tar.gz
-          curl -fsSLo "$package" --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$package"
+          curl -fsSLo "$package" --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$package"
           printf 'fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595  %s\n' "$package" | sha256sum -c -
           tar -xzf "$package" trivy
           export TRIVY_CACHE_DIR="$RUNNER_TEMP/royal-glow-trivy"
