@@ -12,7 +12,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  revisions:
+    if: github.repository == 'royalglowsalonspa/wacrm' && github.ref == 'refs/heads/prod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      baseline: ${{ steps.revisions.outputs.baseline }}
+    steps:
+      - id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          baseline=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.parents[0].sha')
+          [[ "$baseline" =~ ^[a-f0-9]{40}$ ]]
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+
+  security:
+    needs: revisions
+    uses: ./.github/workflows/royal-glow-security.yml
+    permissions:
+      contents: read
+    with:
+      candidate: ${{ github.sha }}
+      baseline: ${{ needs.revisions.outputs.baseline }}
+
   queue:
+    needs: security
     if: github.repository == 'royalglowsalonspa/wacrm' && github.ref == 'refs/heads/prod'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -32,6 +32,7 @@ jobs:
       merge: ${{ steps.pr.outputs.merge }}
       head: ${{ steps.pr.outputs.head }}
       base: ${{ steps.pr.outputs.base }}
+      base_sha: ${{ steps.pr.outputs.base_sha }}
       migrations: ${{ steps.pr.outputs.migrations }}
     steps:
       - name: Validate and pin the PR merge candidate
@@ -69,10 +70,12 @@ jobs:
           echo "head=$EXPECTED_HEAD" >> "$GITHUB_OUTPUT"
           test "$mergeable" = true
           merge=$(jq -r '.merge_commit_sha' <<< "$pr")
-          [[ "$merge" =~ ^[a-f0-9]{40}$ ]]
+          base_sha=$(jq -r '.base.sha' <<< "$pr")
+          [[ "$merge" =~ ^[a-f0-9]{40}$ && "$base_sha" =~ ^[a-f0-9]{40}$ ]]
           {
             echo "merge=$merge"
             echo "base=$base"
+            echo "base_sha=$base_sha"
           } >> "$GITHUB_OUTPUT"
           # JSON decoding keeps repository paths out of shell evaluation.
           gh api --paginate "repos/$GH_REPO/pulls/$PR/files?per_page=100" \
@@ -147,9 +150,18 @@ jobs:
           test -n "$database"
           docker exec -i "$database" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/ci/booking-contact-checks.sql
 
+  security:
+    needs: inputs
+    uses: ./.github/workflows/royal-glow-security.yml
+    permissions:
+      contents: read
+    with:
+      candidate: ${{ needs.inputs.outputs.merge }}
+      baseline: ${{ needs.inputs.outputs.base_sha }}
+
   release:
     name: Royal Glow production gate
-    needs: [inputs, application, database]
+    needs: [inputs, application, database, security]
     if: always() && github.repository == 'royalglowsalonspa/wacrm' && github.event_name == 'pull_request' && github.base_ref == 'prod'
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -158,16 +170,18 @@ jobs:
       INPUTS_RESULT: ${{ needs.inputs.result }}
       APP_RESULT: ${{ needs.application.result }}
       DB_RESULT: ${{ needs.database.result }}
+      SECURITY_RESULT: ${{ needs.security.result }}
     steps:
       - name: Require a tested dev-to-prod PR
         run: |
           test "$INPUTS_RESULT" = success
           test "$APP_RESULT" = success
+          test "$SECURITY_RESULT" = success
           case "$DB_RESULT" in success|skipped) ;; *) exit 1 ;; esac
 
   upstream-status:
     name: Report automatic upstream CI on the PR
-    needs: [inputs, application, database]
+    needs: [inputs, application, database, security]
     if: always() && github.repository == 'royalglowsalonspa/wacrm' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && needs.inputs.outputs.head != ''
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -181,11 +195,12 @@ jobs:
       INPUTS_RESULT: ${{ needs.inputs.result }}
       APP_RESULT: ${{ needs.application.result }}
       DB_RESULT: ${{ needs.database.result }}
+      SECURITY_RESULT: ${{ needs.security.result }}
     steps:
       - name: Publish the dispatched integration result on the PR head
         run: |
           state=failure
-          if [ "$INPUTS_RESULT" = success ] && [ "$APP_RESULT" = success ]; then
+          if [ "$INPUTS_RESULT" = success ] && [ "$APP_RESULT" = success ] && [ "$SECURITY_RESULT" = success ]; then
             case "$DB_RESULT" in success|skipped) state=success ;; esac
           fi
           gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" \
