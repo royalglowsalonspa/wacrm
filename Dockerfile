@@ -36,30 +36,23 @@ RUN npm run build
 # ---------------------------------------------------------------
 # Stage 3 — minimal runtime (standalone output)
 # ---------------------------------------------------------------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runner
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533 AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
-    HOSTNAME=0.0.0.0
+    HOSTNAME=0.0.0.0 \
+    PATH="/nodejs/bin:${PATH}"
 
-# Use the same glibc release as the build stage for native modules.
-# Coolify uses wget for the existing readiness check.
-RUN apt-get update \
-    && apt-get upgrade --yes --no-remove \
-    && apt-get install --yes --no-install-recommends ca-certificates libatomic1 libstdc++6 wget \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system nextjs \
-    && useradd --system --no-create-home --gid nextjs nextjs
+# Both build and runtime use Debian 13 glibc for native modules.
+COPY --from=builder --chown=65532:65532 /app/.next/standalone ./
+COPY --from=builder --chown=65532:65532 /app/.next/static ./.next/static
+COPY --from=builder --chown=65532:65532 /app/public ./public
+COPY --chown=65532:65532 scripts/container-health.cjs ./container-health.cjs
 
-COPY --from=builder /usr/local/bin/node /usr/local/bin/node
-COPY --from=builder /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-
-COPY --from=builder --chown=nextjs:nextjs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nextjs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nextjs /app/public ./public
-
-USER nextjs
+USER 65532:65532
 EXPOSE 3000
-ENTRYPOINT ["docker-entrypoint.sh"]
-CMD ["node", "server.js"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/nodejs/bin/node", "/app/container-health.cjs"]
+ENTRYPOINT ["/nodejs/bin/node"]
+CMD ["server.js"]
