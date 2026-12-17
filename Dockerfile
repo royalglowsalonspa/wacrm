@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------
 # Stage 1 — install dependencies (cached until package*.json change)
 # ---------------------------------------------------------------
-FROM node:22-alpine3.25 AS deps
+FROM node:22.24.0-trixie-slim@sha256:8aab0e10f343ab58893adc2250a47ec2bd1d3bf0d255e2d971a3045abbaea4e1 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -17,9 +17,8 @@ RUN npm ci
 # key, ENCRYPTION_KEY, META_APP_SECRET, ...) are read at runtime and
 # must NOT be baked into the image.
 # ---------------------------------------------------------------
-FROM node:22-alpine3.25 AS builder
+FROM deps AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 ARG NEXT_PUBLIC_SUPABASE_URL
@@ -37,26 +36,23 @@ RUN npm run build
 # ---------------------------------------------------------------
 # Stage 3 — minimal runtime (standalone output)
 # ---------------------------------------------------------------
-FROM alpine:3.25 AS runner
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533 AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
-    HOSTNAME=0.0.0.0
+    HOSTNAME=0.0.0.0 \
+    PATH="/nodejs/bin:${PATH}"
 
-# Match the build stage Alpine release for native modules.
-# The standalone server only needs the Node runtime.
-RUN apk add --no-cache ca-certificates libstdc++ \
-    && addgroup -S nextjs && adduser -S nextjs -G nextjs
+# Both build and runtime use Debian 13 glibc for native modules.
+COPY --from=builder --chown=65532:65532 /app/.next/standalone ./
+COPY --from=builder --chown=65532:65532 /app/.next/static ./.next/static
+COPY --from=builder --chown=65532:65532 /app/public ./public
+COPY --chown=65532:65532 scripts/container-health.cjs ./container-health.cjs
 
-COPY --from=builder /usr/local/bin/node /usr/local/bin/node
-COPY --from=builder /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-
-COPY --from=builder --chown=nextjs:nextjs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nextjs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nextjs /app/public ./public
-
-USER nextjs
+USER 65532:65532
 EXPOSE 3000
-ENTRYPOINT ["docker-entrypoint.sh"]
-CMD ["node", "server.js"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/nodejs/bin/node", "/app/container-health.cjs"]
+ENTRYPOINT ["/nodejs/bin/node"]
+CMD ["server.js"]

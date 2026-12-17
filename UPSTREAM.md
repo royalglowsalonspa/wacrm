@@ -33,6 +33,12 @@ The old [Royal Glow deployment archive](https://github.com/royalglowsalonspa/wac
 
 Keep brand metadata and the monogram in [src/lib/brand.ts](src/lib/brand.ts). Keep feature changes at the application's existing module boundaries. The stored user-selected themes and upstream localization remain available.
 
+## Security checks
+
+The release workflow compares the candidate with its first parent before it can queue Coolify. The pull request check compares the merge candidate with the current target branch. Both run native ARM64 image builds with synthetic configuration and scan dependencies, image packages and configuration with Trivy. CodeQL compares JavaScript and TypeScript security findings. Secret detection fails on a match and keeps the raw result out of logs and artifacts. A daily workflow scans the production branch independently of promotions.
+
+The gate fails on new high or critical findings, including severity increases and additional affected occurrences. The full package and source reports remain available in Actions. Confirm the deployed image and rescan it after release before closing a finding. Review changes to scanner inputs and release workflows through the independent production review.
+
 ## Salon booking synchronization
 
 The [n8n workflow export](ops/n8n/royal-glow-booking-sync.json) reads the scoped website booking view every five minutes. Bind the read-only Neon credential to `royal_glow_integration.booking_contact_feed` and use a WACRM API key with only `bookings:sync`. The endpoint writes booking deals to the `Salon Bookings` pipeline and requires the `Booking details received` and `Appointment confirmed` stages. It uses the booking identifier and revision to make retries safe. For each booking, the source may supply the display name and an unshared, normalized Indian mobile. WACRM uses an exact match within the workspace or creates a contact when needed. Deals with missing or shared numbers still sync, and existing contact associations and names are preserved. n8n keeps execution payloads out of saved history. The workflow performs no messaging.
