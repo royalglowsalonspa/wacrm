@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------
 # Stage 1 — install dependencies (cached until package*.json change)
 # ---------------------------------------------------------------
-FROM node:22-alpine3.25 AS deps
+FROM node:22.24.0-trixie-slim@sha256:8aab0e10f343ab58893adc2250a47ec2bd1d3bf0d255e2d971a3045abbaea4e1 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -17,9 +17,8 @@ RUN npm ci
 # key, ENCRYPTION_KEY, META_APP_SECRET, ...) are read at runtime and
 # must NOT be baked into the image.
 # ---------------------------------------------------------------
-FROM node:22-alpine3.25 AS builder
+FROM deps AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 ARG NEXT_PUBLIC_SUPABASE_URL
@@ -37,17 +36,21 @@ RUN npm run build
 # ---------------------------------------------------------------
 # Stage 3 — minimal runtime (standalone output)
 # ---------------------------------------------------------------
-FROM alpine:3.25 AS runner
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
-# Match the build stage Alpine release for native modules.
-# The standalone server only needs the Node runtime.
-RUN apk add --no-cache ca-certificates libstdc++ \
-    && addgroup -S nextjs && adduser -S nextjs -G nextjs
+# Use the same glibc release as the build stage for native modules.
+# Coolify uses wget for the existing readiness check.
+RUN apt-get update \
+    && apt-get upgrade --yes --no-remove \
+    && apt-get install --yes --no-install-recommends ca-certificates libatomic1 libstdc++6 wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system nextjs \
+    && useradd --system --no-create-home --gid nextjs nextjs
 
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 COPY --from=builder /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
