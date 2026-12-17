@@ -37,7 +37,9 @@ def load_codeql_findings(directory: Path) -> Counter:
         if report.get("version") != "2.1.0" or not report.get("runs"):
             raise ValueError(f"Invalid CodeQL SARIF report: {path.name}")
         for run in report["runs"]:
-            rules = {rule["id"]: rule for rule in run["tool"]["driver"].get("rules", [])}
+            tool = run["tool"]
+            components = [tool["driver"], *tool.get("extensions", [])]
+            rules = {rule["id"]: rule for component in components for rule in component.get("rules", [])}
             for result in run.get("results", []):
                 rule_id = result["ruleId"]
                 score = rules[rule_id].get("properties", {}).get("security-severity")
