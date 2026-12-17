@@ -12,7 +12,7 @@ async function checkStatus(status, expectedExit) {
   try {
     const env = { ...process.env, PORT: String(server.address().port) };
     const exit = await new Promise((resolve, reject) => {
-      const child = spawn('/nodejs/bin/node', ['/app/container-health.cjs'], { env });
+      const child = spawn(process.execPath, ['/app/container-health.cjs'], { env });
       child.once('error', reject);
       child.once('exit', resolve);
     });
