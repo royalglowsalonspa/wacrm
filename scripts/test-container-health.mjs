@@ -1,7 +1,7 @@
-const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
-const http = require('node:http');
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import http from 'node:http';
 
 async function checkStatus(status, expectedExit) {
   const server = http.createServer((_request, response) => {
@@ -12,9 +12,9 @@ async function checkStatus(status, expectedExit) {
   try {
     const env = { ...process.env, PORT: String(server.address().port) };
     const exit = await new Promise((resolve, reject) => {
-      const process = spawn('/nodejs/bin/node', ['/app/container-health.cjs'], { env });
-      process.once('error', reject);
-      process.once('exit', resolve);
+      const child = spawn('/nodejs/bin/node', ['/app/container-health.cjs'], { env });
+      child.once('error', reject);
+      child.once('exit', resolve);
     });
     assert.equal(exit, expectedExit, `health probe returned ${exit} on HTTP ${status}`);
   } finally {
