@@ -1,0 +1,156 @@
+name: Royal Glow security scans
+
+on:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+      baseline:
+        type: string
+        required: true
+  schedule:
+    - cron: '23 0 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scan:
+    name: ARM64 image, dependencies, configuration and secrets
+    if: github.repository == 'royalglowsalonspa/wacrm'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.candidate || 'refs/heads/prod' }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.baseline || 'refs/heads/prod' }}
+          path: baseline
+          persist-credentials: false
+      - name: Install verified Trivy release
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          package=trivy_0.77.0_Linux-ARM64.tar.gz
+          curl -fsSLo "$package" --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$package"
+          printf 'fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595  %s\n' "$package" | sha256sum -c -
+          tar -xzf "$package" trivy
+          export TRIVY_CACHE_DIR="$RUNNER_TEMP/royal-glow-trivy"
+          echo "TRIVY_CACHE_DIR=$TRIVY_CACHE_DIR" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/trivy" image --download-db-only
+      - name: Scan tracked source trees and Docker configuration
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          for tree in baseline candidate; do
+            pushd "$tree" >/dev/null
+            "$RUNNER_TEMP/trivy" fs --config /dev/null --ignorefile /dev/null --skip-db-update \
+              --scanners vuln,misconfig --format json --output "$RUNNER_TEMP/security-evidence/$tree-source.json" .
+            popd >/dev/null
+          done
+      - name: Check candidate for secrets without printing matches
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/trivy" fs --scanners secret --config /dev/null --ignorefile /dev/null \
+            --secret-config /dev/null --quiet --format json --output "$RUNNER_TEMP/secret-results.json" candidate
+          jq -e '(.SchemaVersion | type == "number") and ([.Results[]?.Secrets[]?] | length == 0)' "$RUNNER_TEMP/secret-results.json" >/dev/null \
+            || { echo '::error::Potential credential detected. Review locally with redaction before promotion.'; exit 1; }
+      - name: Build and scan both ARM64 runtime images
+        run: |
+          set -euo pipefail
+          for tree in baseline candidate; do
+            docker build --pull --platform linux/arm64 --tag "wacrm-security:$tree" \
+              --build-arg NEXT_PUBLIC_SUPABASE_URL=https://ci.example.supabase.co \
+              --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=ci-dummy-anon-key \
+              --build-arg NEXT_PUBLIC_SITE_URL=https://ci.example.invalid "$tree"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "wacrm-security:$tree")" = linux/arm64
+            "$RUNNER_TEMP/trivy" image --config /dev/null --ignorefile /dev/null --skip-db-update \
+              --scanners vuln,misconfig --format json --output "$RUNNER_TEMP/security-evidence/$tree-image.json" \
+              "wacrm-security:$tree"
+          done
+          docker run --rm --network none --entrypoint node wacrm-security:candidate \
+            -e 'if (process.getuid() === 0) process.exit(1); require("sharp"); if (process.arch !== "arm64") process.exit(1)'
+          {
+            git -C baseline rev-parse HEAD
+            git -C candidate rev-parse HEAD
+            docker image inspect --format '{{.Id}}' wacrm-security:baseline wacrm-security:candidate
+          } > "$RUNNER_TEMP/security-evidence/revisions.txt"
+      - name: Reject newly introduced high or critical findings
+        if: ${{ inputs.candidate != '' }}
+        run: |
+          set -euo pipefail
+          for surface in source image; do
+            python3 candidate/scripts/check-security-regressions.py \
+              "$RUNNER_TEMP/security-evidence/baseline-$surface.json" \
+              "$RUNNER_TEMP/security-evidence/candidate-$surface.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: wacrm-arm64-security-evidence
+          path: ${{ runner.temp }}/security-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
+  codeql:
+    name: JavaScript and TypeScript source analysis (${{ matrix.target }})
+    if: github.repository == 'royalglowsalonspa/wacrm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.candidate == '' && '["candidate"]' || '["baseline", "candidate"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.target == 'baseline' && inputs.baseline || inputs.candidate || 'refs/heads/prod' }}
+          persist-credentials: false
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          upload: never
+          output: ${{ runner.temp }}/codeql-sarif
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wacrm-codeql-${{ matrix.target }}
+          path: ${{ runner.temp }}/codeql-sarif/
+          retention-days: 14
+          if-no-files-found: error
+
+  codeql-gate:
+    name: Reject new high or critical source findings
+    if: github.repository == 'royalglowsalonspa/wacrm' && inputs.candidate != ''
+    needs: codeql
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: 'wacrm-codeql-*'
+          path: ${{ runner.temp }}/codeql-results
+      - name: Compare CodeQL findings
+        run: |
+          set -euo pipefail
+          python3 scripts/check-security-regressions.py --sarif \
+            "$RUNNER_TEMP/codeql-results/wacrm-codeql-baseline" \
+            "$RUNNER_TEMP/codeql-results/wacrm-codeql-candidate"
