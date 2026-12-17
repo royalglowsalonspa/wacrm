@@ -46,6 +46,23 @@ jobs:
           export TRIVY_CACHE_DIR="$RUNNER_TEMP/royal-glow-trivy"
           echo "TRIVY_CACHE_DIR=$TRIVY_CACHE_DIR" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/trivy" image --download-db-only
+      - name: Install verified Grype release
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          package=grype_0.122.1_linux_arm64.tar.gz
+          curl -fsSLo "$package" --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/anchore/grype/releases/download/v0.122.1/$package"
+          printf '819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da  %s\n' "$package" | sha256sum -c -
+          tar -xzf "$package" grype
+          printf '{}\n' > "$RUNNER_TEMP/grype-defaults.yaml"
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/royal-glow-grype" GRYPE_CHECK_FOR_APP_UPDATE=false
+          {
+            echo "GRYPE_DB_CACHE_DIR=$GRYPE_DB_CACHE_DIR"
+            echo "GRYPE_CHECK_FOR_APP_UPDATE=false"
+            echo "GRYPE_DB_AUTO_UPDATE=false"
+          } >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/grype" --config "$RUNNER_TEMP/grype-defaults.yaml" db update
       - name: Scan tracked source trees and Docker configuration
         run: |
           set -euo pipefail
@@ -76,6 +93,8 @@ jobs:
             "$RUNNER_TEMP/trivy" image --config /dev/null --ignorefile /dev/null --skip-db-update \
               --scanners vuln,misconfig --format json --output "$RUNNER_TEMP/security-evidence/$tree-image.json" \
               "wacrm-security:$tree"
+            "$RUNNER_TEMP/grype" --config "$RUNNER_TEMP/grype-defaults.yaml" \
+              "docker:wacrm-security:$tree" --output json > "$RUNNER_TEMP/security-evidence/$tree-grype.json"
           done
           docker run --rm --network none --entrypoint node wacrm-security:candidate \
             -e 'if (process.getuid() === 0) process.exit(1); require("sharp"); if (process.arch !== "arm64") process.exit(1)'
@@ -97,6 +116,8 @@ jobs:
               "$RUNNER_TEMP/security-evidence/baseline-$surface.json" \
               "$RUNNER_TEMP/security-evidence/candidate-$surface.json"
           done
+          python3 candidate/scripts/check-security-regressions.py --grype \
+            "$RUNNER_TEMP/security-evidence/baseline-grype.json" "$RUNNER_TEMP/security-evidence/candidate-grype.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:

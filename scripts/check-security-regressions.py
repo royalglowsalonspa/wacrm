@@ -26,6 +26,21 @@ def load_findings(path: Path) -> Counter:
     return findings
 
 
+def load_grype_findings(path: Path) -> Counter:
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if report.get("descriptor", {}).get("name") != "grype" or not isinstance(report.get("matches"), list):
+        raise ValueError(f"Invalid Grype report: {path.name}")
+
+    findings = Counter()
+    for match in report["matches"]:
+        vulnerability = match["vulnerability"]
+        severity = vulnerability["severity"].upper()
+        if severity in {"HIGH", "CRITICAL"}:
+            artifact = match["artifact"]
+            findings[(severity, vulnerability["id"], artifact["name"], artifact["type"])] += 1
+    return findings
+
+
 def load_codeql_findings(directory: Path) -> Counter:
     reports = sorted(directory.rglob("*.sarif"))
     if not reports:
@@ -56,9 +71,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--sarif", action="store_true", help="Compare CodeQL SARIF directories")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--sarif", action="store_true", help="Compare CodeQL SARIF directories")
+    formats.add_argument("--grype", action="store_true", help="Compare Grype reports")
     args = parser.parse_args()
-    load = load_codeql_findings if args.sarif else load_findings
+    load = load_findings
+    if args.sarif:
+        load = load_codeql_findings
+    if args.grype:
+        load = load_grype_findings
     baseline = load(args.baseline)
     candidate = load(args.candidate)
     regressions = candidate - baseline
