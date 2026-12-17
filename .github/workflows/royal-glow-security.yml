@@ -79,6 +79,10 @@ jobs:
           done
           docker run --rm --network none --entrypoint node wacrm-security:candidate \
             -e 'if (process.getuid() === 0) process.exit(1); require("sharp"); if (process.arch !== "arm64") process.exit(1)'
+          if [[ -f candidate/scripts/test-container-health.cjs ]]; then
+            docker run --rm -i --network none --entrypoint node wacrm-security:candidate - \
+              < candidate/scripts/test-container-health.cjs
+          fi
           {
             git -C baseline rev-parse HEAD
             git -C candidate rev-parse HEAD
