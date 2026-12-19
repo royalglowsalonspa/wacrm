@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { ForbiddenError, requireRole, toErrorResponse, UnauthorizedError } from '@/lib/auth/account'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
@@ -18,6 +18,7 @@ import {
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('Api')
+const authError = getT('LibErrors.auth')
 
 interface BroadcastResult {
   phone: string
@@ -166,6 +167,7 @@ export async function POST(request: Request) {
     const results: BroadcastResult[] = []
     let sentCount = 0
     let failedCount = 0
+    let deliveryFailureCount = 0
 
     for (const recipient of recipients) {
       const sanitized = sanitizePhoneForMeta(recipient.phone)
@@ -222,10 +224,7 @@ export async function POST(request: Request) {
         })
         sentCount++
       } else {
-        console.error(
-          `Failed to send broadcast to ${recipient.phone}:`,
-          lastError
-        )
+        deliveryFailureCount++
         results.push({
           phone: recipient.phone,
           status: 'failed',
@@ -233,6 +232,15 @@ export async function POST(request: Request) {
         })
         failedCount++
       }
+    }
+
+    if (deliveryFailureCount > 0) {
+      // Keep message details in the authenticated caller's response, not
+      // server logs. Log one aggregate event regardless of the batch size.
+      console.warn('[whatsapp.broadcast]', {
+        event: 'delivery_failed',
+        count: deliveryFailureCount,
+      })
     }
 
     return NextResponse.json({
@@ -243,9 +251,10 @@ export async function POST(request: Request) {
       results,
     })
   } catch (error) {
-    // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
-    // those to 401/403 and collapses anything else to a generic 500.
-    console.error('Error in WhatsApp broadcast POST:', error)
-    return toErrorResponse(error)
+    if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
+      return toErrorResponse(error)
+    }
+    console.error('[whatsapp.broadcast]', { event: 'request_failed' })
+    return NextResponse.json({ error: authError('internal') }, { status: 500 })
   }
 }

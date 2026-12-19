@@ -8,6 +8,7 @@ const configUpdates: Record<string, unknown>[] = []
 const serviceRoleConfigScopes: [string, unknown][] = []
 let userClientConfigWrites = 0
 let configDeletes = 0
+let configReadError: { code: string } | null = null
 
 const STORED_CONFIG = {
   id: 'cfg-1',
@@ -35,7 +36,7 @@ function makeSupabaseMock() {
         case 'accounts':
           return { data: { id: 'acct-1', name: 'Acme' }, error: null }
         case 'whatsapp_config':
-          return { data: storedConfig, error: null }
+          return { data: storedConfig, error: configReadError }
         default:
           return { data: null, error: null }
       }
@@ -109,7 +110,7 @@ vi.mock('@supabase/supabase-js', () => ({
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: vi.fn(() => 'plaintext-token'),
-  encrypt: vi.fn(() => 'enc-token'),
+  encrypt: vi.fn((token: string) => token === 'replacement-token' ? 'enc-replacement' : 'enc-token'),
 }))
 
 const meta = vi.hoisted(() => ({
@@ -158,6 +159,7 @@ beforeEach(() => {
   configInserts.length = 0
   configUpdates.length = 0
   configDeletes = 0
+  configReadError = null
   serviceRoleConfigScopes.length = 0
   userClientConfigWrites = 0
   serviceRole.lookups = 0
@@ -188,6 +190,39 @@ describe('POST /api/whatsapp/config', () => {
     expect(serviceRole.lookups).toBe(0)
   })
 
+  it.each([
+    { access_token: 1234 },
+    { verify_token: false },
+  ])('rejects invalid field types before calling Meta or Supabase service role', async (fields) => {
+    const res = await saveConfig(fields)
+
+    expect(res.status).toBe(400)
+    expect(metaCallCount()).toBe(0)
+    expect(serviceRole.lookups).toBe(0)
+  })
+
+  it('rejects malformed JSON before calling Meta or Supabase service role', async () => {
+    const res = await POST(new Request('http://localhost/api/whatsapp/config', {
+      method: 'POST',
+      body: '{',
+    }))
+
+    expect(res.status).toBe(400)
+    expect(metaCallCount()).toBe(0)
+    expect(serviceRole.lookups).toBe(0)
+  })
+
+  it('does not register, subscribe or save if the existing config cannot be read', async () => {
+    configReadError = { code: 'TEST_READ_FAILURE' }
+    const res = await saveConfig()
+
+    expect(res.status).toBe(500)
+    expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
+    expect(meta.subscribeWabaToApp).not.toHaveBeenCalled()
+    expect(configInserts).toHaveLength(0)
+    expect(configUpdates).toHaveLength(0)
+  })
+
   it.each(['admin', 'owner'])('lets the %s role verify, register, subscribe and save', async (role) => {
     callerRole = role
 
@@ -211,6 +246,7 @@ describe('POST /api/whatsapp/config write path', () => {
 
     expect(res.status).toBe(200)
     expect(configInserts).toHaveLength(1)
+    expect(configInserts[0].verify_token).toBeNull()
     expect(userClientConfigWrites).toBe(0)
   })
 
@@ -223,6 +259,26 @@ describe('POST /api/whatsapp/config write path', () => {
     expect(configUpdates).toHaveLength(1)
     expect(userClientConfigWrites).toBe(0)
     expect(serviceRoleConfigScopes).toContainEqual(['account_id', 'acct-1'])
+  })
+
+  it.each([undefined, null, '', '   '])('keeps the current DB token when input is %j', async (input) => {
+    storedConfig = { ...STORED_CONFIG }
+
+    const res = await saveConfig({ verify_token: input })
+
+    expect(res.status).toBe(200)
+    expect(configUpdates).toHaveLength(1)
+    expect(configUpdates[0]).not.toHaveProperty('verify_token')
+  })
+
+  it('stores a deliberately submitted replacement as ciphertext', async () => {
+    storedConfig = { ...STORED_CONFIG }
+
+    const res = await saveConfig({ verify_token: ' replacement-token ' })
+
+    expect(res.status).toBe(200)
+    expect(configUpdates).toHaveLength(1)
+    expect(configUpdates[0]).toMatchObject({ verify_token: 'enc-replacement' })
   })
 })
 

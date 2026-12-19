@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   sendMediaMessage,
+  sendReactionMessage,
   sendTemplateMessage,
   sendTextMessage,
 } from './meta-api'
@@ -96,6 +97,21 @@ describe('BSUID recipients switch to Meta`s `recipient` field', () => {
     await sendTemplateMessage({ ...BASE, to: BSUID, templateName: 'hi' })
     expect(captured).toMatchObject({ recipient: BSUID, type: 'template' })
     expect(captured).not.toHaveProperty('to')
+  })
+
+  it('keeps the reaction in its fixed envelope for this recipient', async () => {
+    await sendReactionMessage({
+      ...BASE,
+      to: BSUID,
+      targetMessageId: 'wamid.PARENT',
+      emoji: '',
+    })
+    expect(captured).toEqual({
+      messaging_product: 'whatsapp',
+      recipient: BSUID,
+      type: 'reaction',
+      reaction: { message_id: 'wamid.PARENT', emoji: '' },
+    })
   })
 
   it('accepts a parent BSUID too', async () => {

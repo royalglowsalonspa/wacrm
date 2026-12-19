@@ -2,7 +2,7 @@ import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
-import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
+import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import {
@@ -178,8 +178,9 @@ export async function GET(request: Request) {
       )
     }
 
+    const admin = supabaseAdmin()
     // Fetch all whatsapp configs to check verify tokens
-    const { data: configs, error: configError } = await supabaseAdmin()
+    const { data: configs, error: configError } = await admin
       .from('whatsapp_config')
       .select('id, verify_token')
 
@@ -191,39 +192,35 @@ export async function GET(request: Request) {
       )
     }
 
-    // Check if any config's verify_token matches. Also collect the
-    // matching row so we can opportunistically upgrade its token to
-    // GCM if it was still in the legacy CBC format.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let matchedConfig: any = null
-    for (const config of configs) {
-      if (!config.verify_token) continue
+    for (const { id, verify_token: ciphertext } of configs as {
+      id: string
+      verify_token: string | null
+    }[]) {
+      if (!ciphertext) continue
+      let storedToken: string
       try {
-        if (verifyTokenMatches(decrypt(config.verify_token), verifyToken)) {
-          matchedConfig = config
-          break
-        }
+        storedToken = decrypt(ciphertext)
       } catch {
         // Malformed / wrong-key token row — skip it and keep checking.
+        continue
       }
-    }
+      if (!verifyTokenMatches(storedToken, verifyToken)) continue
 
-    if (matchedConfig) {
-      // Fire-and-forget GCM upgrade. Safe to run on every subscribe
-      // since it's a no-op once the column is already GCM.
-      if (isLegacyFormat(matchedConfig.verify_token)) {
-        void supabaseAdmin()
-          .from('whatsapp_config')
-          .update({ verify_token: encrypt(verifyToken) })
-          .eq('id', matchedConfig.id)
-          .then(({ error }: { error: unknown }) => {
-            if (error) {
-              console.warn(
-                '[webhook] verify_token GCM upgrade failed:',
-                (error as { message?: string })?.message ?? error,
-              )
-            }
-          })
+      if (isLegacyFormat(ciphertext)) {
+        // Upgrade the stored token, not request data. Match the old
+        // ciphertext atomically so a concurrent rotation wins.
+        after(async () => {
+          try {
+            const { error } = await admin
+              .from('whatsapp_config')
+              .update({ verify_token: encrypt(storedToken) })
+              .eq('id', id)
+              .eq('verify_token', ciphertext)
+            if (error) console.warn('[webhook] verify_token GCM upgrade failed')
+          } catch {
+            console.warn('[webhook] verify_token GCM upgrade failed')
+          }
+        })
       }
       // Return challenge as plain text
       return new Response(challenge, {
