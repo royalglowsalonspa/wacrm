@@ -12,15 +12,15 @@ export function phoneSearchDigits(raw: string): string | null {
   return digits.length >= MIN_PHONE_SEARCH_DIGITS ? digits : null;
 }
 
-function escapeLikeUnderscore(term: string): string {
-  return term.replace(/_/g, '\\_');
+function escapeLikeLiteral(term: string): string {
+  return term.replace(/[\\%_]/g, '\\$&');
 }
 
 export function contactSearchPattern(rawSearch: string): string | null {
   const digits = phoneSearchDigits(rawSearch);
   if (digits) return digits;
   const search = sanitizeContactSearch(rawSearch);
-  return search ? escapeLikeUnderscore(search) : null;
+  return search ? escapeLikeLiteral(search) : null;
 }
 
 export interface ContactSearchOptions {
@@ -33,7 +33,7 @@ export function contactSearchFilter(
 ): string | null {
   const search = sanitizeContactSearch(rawSearch);
   if (!search) return null;
-  const textPattern = escapeLikeUnderscore(search);
+  const textPattern = escapeLikeLiteral(search);
   const conditions = [`name.ilike.*${textPattern}*`];
   const digits = phoneSearchDigits(rawSearch);
   if (digits) conditions.push(`phone.ilike.*${digits}*`);

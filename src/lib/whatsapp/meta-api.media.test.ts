@@ -46,6 +46,12 @@ describe("sendMediaMessage — payload shape", () => {
     expect(captured?.image?.filename).toBeUndefined();
   });
 
+  it("sends video with a caption and the fixed video property", async () => {
+    await sendMediaMessage({ ...BASE, kind: "video", caption: "clip" });
+    expect(captured?.type).toBe("video");
+    expect(captured?.video).toEqual({ link: BASE.link, caption: "clip" });
+  });
+
   it("sends document with both caption and filename", async () => {
     await sendMediaMessage({
       ...BASE,
@@ -70,6 +76,16 @@ describe("sendMediaMessage — payload shape", () => {
     });
     expect(captured?.type).toBe("audio");
     expect(captured?.audio).toEqual({ link: BASE.link });
+  });
+
+  it("rejects an unrecognized runtime media kind before sending", async () => {
+    await expect(
+      sendMediaMessage({
+        ...BASE,
+        kind: "unsupported" as unknown as Parameters<typeof sendMediaMessage>[0]["kind"],
+      }),
+    ).rejects.toThrow("Unsupported WhatsApp media kind.");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("throws when no link is provided", async () => {
