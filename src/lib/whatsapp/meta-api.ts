@@ -448,14 +448,35 @@ async function postToMessagesEndpoint(
   return response
 }
 
+type OutboundMessageType = 'text' | MediaKind | 'template' | 'reaction' | 'interactive'
+
 interface PostMessageArgs {
   phoneNumberId: string
   accessToken: string
   to: string
   /** Meta message type; the payload is sent under the key of the same name. */
-  type: string
+  type: OutboundMessageType
   payload: unknown
   contextMessageId?: string
+}
+
+/**
+ * The Graph API uses a fixed envelope. Keep every property name literal
+ * so even a runtime value from stored flow data cannot overwrite routing
+ * or protocol fields.
+ */
+function messageContent(type: OutboundMessageType, payload: unknown) {
+  switch (type) {
+    case 'text': return { type: 'text', text: payload }
+    case 'image': return { type: 'image', image: payload }
+    case 'video': return { type: 'video', video: payload }
+    case 'document': return { type: 'document', document: payload }
+    case 'audio': return { type: 'audio', audio: payload }
+    case 'template': return { type: 'template', template: payload }
+    case 'reaction': return { type: 'reaction', reaction: payload }
+    case 'interactive': return { type: 'interactive', interactive: payload }
+    default: throw new Error('Unsupported WhatsApp message type.')
+  }
 }
 
 /** Wrap `payload` in Meta's message envelope, send it, return the message id. */
@@ -464,8 +485,7 @@ async function postMessage(args: PostMessageArgs): Promise<MetaSendResult> {
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
     ...recipientFields(to),
-    type,
-    [type]: payload,
+    ...messageContent(type, payload),
   }
   if (contextMessageId) body.context = { message_id: contextMessageId }
   const response = await postToMessagesEndpoint(phoneNumberId, accessToken, body)
@@ -533,6 +553,9 @@ export async function sendMediaMessage(
   args: SendMediaMessageArgs,
 ): Promise<MetaSendResult> {
   const { phoneNumberId, accessToken, to, accountId, kind, link, caption, filename, contextMessageId } = args
+  if (kind !== 'image' && kind !== 'video' && kind !== 'document' && kind !== 'audio') {
+    throw new Error('Unsupported WhatsApp media kind.')
+  }
   if (!link) throw new Error('sendMediaMessage requires a link.')
 
   // Meta 400s on audio captions/filenames; only documents take a filename.

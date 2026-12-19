@@ -55,14 +55,13 @@ export function verifySignatureHeader(
   // header may carry stray whitespace (e.g. `t=…, v1=…`), so lower-case
   // and trim before the constant-time compare.
   const v1 = typeof parts.v1 === 'string' ? parts.v1.trim().toLowerCase() : '';
-  if (!Number.isFinite(t) || !v1) return false;
+  if (!Number.isFinite(t) || !/^[0-9a-f]{64}$/.test(v1)) return false;
   if (Math.abs(nowSeconds - t) > toleranceSeconds) return false;
 
   const expected = createHmac('sha256', secret)
     .update(`${t}.${rawBody}`)
-    .digest('hex');
-  // Constant-time compare; guard against length mismatch (timingSafeEqual
-  // throws on unequal-length buffers).
-  if (expected.length !== v1.length) return false;
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(v1));
+    .digest();
+  // The validated ASCII hex is exactly 32 bytes once decoded, matching
+  // the SHA-256 digest size. Compare the raw bytes in constant time.
+  return timingSafeEqual(expected, Buffer.from(v1, 'hex'));
 }

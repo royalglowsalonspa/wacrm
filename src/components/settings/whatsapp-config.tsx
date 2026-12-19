@@ -296,7 +296,7 @@ export function WhatsAppConfig() {
         waba_id: wabaId.trim() || null,
         // Only sent when the user actually typed one. Left out otherwise
         // (undefined is dropped from the JSON body) so the server keeps the
-        // stored token instead of nulling it — see resolveVerifyTokenForSave.
+        // stored token instead of updating that column.
         ...(verifyEdited &&
         verifyToken.trim() &&
         verifyToken.trim() !== MASKED_TOKEN

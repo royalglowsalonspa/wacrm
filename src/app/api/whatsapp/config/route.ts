@@ -26,7 +26,7 @@ import {
   phoneNumberBelongsToWaba,
 } from '@/lib/whatsapp/waba-pairing'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
-import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
+import { encryptVerifyTokenReplacement } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
@@ -230,10 +230,14 @@ export async function POST(request: Request) {
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
 
-    const body = await request.json()
-    const { phone_number_id, waba_id, access_token, verify_token, pin } = body
+    const body: unknown = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: t('whatsappConfig.validateFailed') }, { status: 400 })
+    }
+    const { phone_number_id, waba_id, access_token, verify_token, pin } =
+      body as Record<string, unknown>
 
-    if (!access_token || !phone_number_id) {
+    if (typeof access_token !== 'string' || !access_token.trim() || !phone_number_id) {
       return NextResponse.json(
         { error: t('whatsappConfig.credentialsRequired') },
         { status: 400 }
@@ -265,6 +269,13 @@ export async function POST(request: Request) {
       )
     }
     const metaCtx: MetaErrorContext = { phoneNumberId: phone_number_id, wabaId: waba_id || null }
+
+    if (verify_token != null && typeof verify_token !== 'string') {
+      return NextResponse.json(
+        { error: t('whatsappConfig.validateFailed'), field: 'verify_token' },
+        { status: 400 }
+      )
+    }
 
     if (pin !== undefined && pin !== null && pin !== '') {
       if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
@@ -351,27 +362,26 @@ export async function POST(request: Request) {
       }
     }
 
-    // Look up any pre-existing row for this account. Two reasons: we need
-    // to know whether this number is already registered with Meta (so we
-    // can skip /register when the user didn't provide a PIN this time
-    // around), and we need the stored verify_token — the settings form
-    // never shows it, so a save that leaves the field blank must keep it
-    // rather than null it out.
-    const { data: existing } = await supabase
+    // Look up whether this account already registered the same number
+    // with Meta. The stored verify token is not needed: when the caller
+    // leaves it blank, omit it from UPDATE so the database retains it.
+    const { data: existing, error: existingError } = await supabase
       .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
+      .select('id, registered_at, phone_number_id')
       .eq('account_id', accountId)
       .maybeSingle()
+
+    if (existingError) {
+      console.error('Error reading existing WhatsApp config:', existingError.code)
+      return NextResponse.json({ error: t('whatsappConfig.validateFailed') }, { status: 500 })
+    }
 
     // Encrypt sensitive tokens before storing
     let encryptedAccessToken: string
     let encryptedVerifyToken: string | null
     try {
       encryptedAccessToken = encrypt(access_token)
-      encryptedVerifyToken = resolveVerifyTokenForSave(
-        verify_token,
-        existing?.verify_token ?? null
-      )
+      encryptedVerifyToken = encryptVerifyTokenReplacement(verify_token)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown encryption error'
       console.error('Encryption failed:', message)
@@ -468,7 +478,6 @@ export async function POST(request: Request) {
       phone_number_id,
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
-      verify_token: encryptedVerifyToken,
       status: registrationError ? 'disconnected' : 'connected',
       connected_at: registrationError ? null : new Date().toISOString(),
       registered_at: registrationError ? null : registeredAt,
@@ -480,7 +489,10 @@ export async function POST(request: Request) {
     if (existing) {
       const { error: updateError } = await supabaseAdmin()
         .from('whatsapp_config')
-        .update(baseRow)
+        .update({
+          ...baseRow,
+          ...(encryptedVerifyToken === null ? {} : { verify_token: encryptedVerifyToken }),
+        })
         .eq('account_id', accountId)
 
       if (updateError) {
@@ -501,6 +513,7 @@ export async function POST(request: Request) {
           account_id: accountId,
           user_id: userId,
           ...baseRow,
+          verify_token: encryptedVerifyToken,
         })
 
       if (insertError) {

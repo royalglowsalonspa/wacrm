@@ -37,6 +37,15 @@ describe('verifySignatureHeader', () => {
     expect(verifySignatureHeader('garbage', body, secret, now)).toBe(false);
   });
 
+  it.each([
+    ['empty', ''],
+    ['short', 'a'.repeat(63)],
+    ['long', 'a'.repeat(65)],
+    ['non-hex', 'g'.repeat(64)],
+  ])('rejects a %s signature value', (_description, value) => {
+    expect(verifySignatureHeader(`t=${now},v1=${value}`, body, secret, now)).toBe(false);
+  });
+
   it('tolerates uppercase hex and whitespace in the header', () => {
     const [, t, v1] = header.match(/^t=(\d+),v1=([0-9a-f]+)$/)!;
     const loose = `t=${t}, v1=${v1.toUpperCase()}`;

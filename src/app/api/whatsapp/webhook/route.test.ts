@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
     contactInserts: [] as Record<string, unknown>[],
     /** Patches applied to an existing `contacts` row. */
     contactUpdates: [] as Record<string, unknown>[],
+    verificationConfigs: [] as { id: string; verify_token: string | null }[],
     whatsappConfigLookups: [] as { columns: string; value: unknown }[],
     configRegisteredAt: '2026-01-01T00:00:00.000Z' as string | null,
     configUpdates: [] as { patch: Record<string, unknown>; filters: [string, string, unknown][] }[],
@@ -64,6 +65,8 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'whatsapp_config':
           return {
             select: (columns: string) => ({
+              then: (resolve: (r: unknown) => unknown) =>
+                resolve({ data: h.state.verificationConfigs, error: null }),
               eq: (_column: string, value: unknown) => {
                 h.state.whatsappConfigLookups.push({ columns, value })
                 return Promise.resolve({
@@ -259,7 +262,7 @@ vi.mock('@supabase/supabase-js', () => ({
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: () => 'plain-token',
   encrypt: (v: string) => v,
-  isLegacyFormat: () => false,
+  isLegacyFormat: (ciphertext: string) => ciphertext === 'legacy-verify-token',
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getMediaUrl: vi.fn(),
@@ -274,7 +277,8 @@ vi.mock('@/lib/contacts/dedupe', () => ({
   isUniqueViolation: () => false,
 }))
 
-vi.mock('@/lib/whatsapp/webhook-signature', () => ({
+vi.mock('@/lib/whatsapp/webhook-signature', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/whatsapp/webhook-signature')>(),
   verifyMetaWebhookSignature: () => ({ secret: 'app-secret', hasOtherApps: false }),
 }))
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
@@ -299,7 +303,7 @@ vi.mock('@/lib/whatsapp/message-status-sync', () => ({
   applyMessageStatus: h.applyMessageStatus,
 }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { findExistingContact } from '@/lib/contacts/dedupe'
 import { handleTemplateWebhookChange } from '@/lib/whatsapp/template-webhook'
@@ -401,6 +405,7 @@ beforeEach(() => {
   h.state.contactInserts = []
   h.state.contactUpdates = []
   h.state.whatsappConfigLookups = []
+  h.state.verificationConfigs = []
   h.state.configRegisteredAt = '2026-01-01T00:00:00.000Z'
   h.state.configUpdates = []
   h.state.broadcastRecipient = null
@@ -1380,5 +1385,56 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+
+describe('GET /api/whatsapp/webhook verification', () => {
+  function verificationRequest(token: string) {
+    const url = new URL('http://localhost/api/whatsapp/webhook')
+    url.search = new URLSearchParams({
+      'hub.mode': 'subscribe',
+      'hub.challenge': 'mock-meta-challenge',
+      'hub.verify_token': token,
+    }).toString()
+    return new Request(url)
+  }
+
+  it('answers with the exact Meta challenge and leaves current ciphertext unchanged', async () => {
+    h.state.verificationConfigs = [{ id: 'cfg-1', verify_token: 'current-verify-token' }]
+
+    const res = await GET(verificationRequest('plain-token'))
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Type')).toBe('text/plain')
+    expect(await res.text()).toBe('mock-meta-challenge')
+    expect(h.state.afterCallbacks).toHaveLength(0)
+  })
+
+  it('upgrades a matching legacy token only if its prior ciphertext is still stored', async () => {
+    h.state.verificationConfigs = [{ id: 'cfg-1', verify_token: 'legacy-verify-token' }]
+
+    const res = await GET(verificationRequest('plain-token'))
+
+    expect(res.status).toBe(200)
+    expect(h.state.afterCallbacks).toHaveLength(1)
+    await h.state.afterCallbacks[0]()
+    expect(h.state.configUpdates).toEqual([{
+      patch: { verify_token: 'plain-token' },
+      filters: [
+        ['eq', 'id', 'cfg-1'],
+        ['eq', 'verify_token', 'legacy-verify-token'],
+      ],
+    }])
+  })
+
+  it('does not schedule a write for a token that fails verification', async () => {
+    h.state.verificationConfigs = [{ id: 'cfg-1', verify_token: 'legacy-verify-token' }]
+
+    const res = await GET(verificationRequest('not-the-stored-token'))
+
+    expect(res).toMatchObject({ init: { status: 403 } })
+    expect(h.state.afterCallbacks).toHaveLength(0)
+    expect(h.state.configUpdates).toHaveLength(0)
   })
 })
