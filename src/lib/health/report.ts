@@ -15,16 +15,49 @@ export async function probeDatabase(
   getClient: () => SupabaseClient,
   timeoutMs: number = DATABASE_PROBE_TIMEOUT_MS,
 ): Promise<DatabaseStatus> {
+  const started = performance.now()
+  const signal = AbortSignal.timeout(timeoutMs)
+  let client: SupabaseClient
   try {
-    const { error } = await getClient()
+    client = getClient()
+  } catch {
+    logDatabaseProbeFailure('client_initialization', started)
+    return 'unreachable'
+  }
+
+  try {
+    const { error, status } = await client
       .from('accounts')
       .select('id', { head: true })
       .limit(1)
-      .abortSignal(AbortSignal.timeout(timeoutMs))
-    return error ? 'unreachable' : 'ok'
+      .abortSignal(signal)
+
+    if (!error) return 'ok'
+    if (signal.aborted) {
+      logDatabaseProbeFailure('timeout', started)
+    } else if (Number.isInteger(status) && status >= 400 && status <= 599) {
+      logDatabaseProbeFailure('upstream_response', started, status)
+    } else {
+      logDatabaseProbeFailure('transport', started)
+    }
   } catch {
-    return 'unreachable'
+    logDatabaseProbeFailure(signal.aborted ? 'timeout' : 'transport', started)
   }
+  return 'unreachable'
+}
+
+function logDatabaseProbeFailure(
+  reason: 'client_initialization' | 'timeout' | 'upstream_response' | 'transport',
+  started: number,
+  upstreamStatus?: number,
+) {
+  // Omit the upstream error body and exception. They may contain private details.
+  console.warn(JSON.stringify({
+    event: 'health.database_probe_failed',
+    reason,
+    elapsedMs: Math.round(performance.now() - started),
+    upstreamStatus,
+  }))
 }
 
 export function cacheProbe(
