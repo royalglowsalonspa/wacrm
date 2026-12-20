@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { buildHealthReport, cacheProbe, probeDatabase } from './report'
 
-function fakeClient(result: Promise<{ error: unknown }>) {
+function fakeClient(result: Promise<{ error: unknown; status?: number }>) {
   const calls: Array<[string, ...unknown[]]> = []
   const builder = {
     select: (...args: unknown[]) => {
@@ -58,6 +58,49 @@ describe('probeDatabase', () => {
     await probeDatabase(() => client, 50)
     const signalCall = calls.find(([kind]) => kind === 'abortSignal')
     expect(signalCall?.[1]).toBeInstanceOf(AbortSignal)
+  })
+
+  it('logs an upstream status without logging the upstream error body', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { client } = fakeClient(Promise.resolve({
+        error: { message: 'private upstream details' },
+        status: 503,
+      }))
+      await expect(probeDatabase(() => client)).resolves.toBe('unreachable')
+      expect(warning).toHaveBeenCalledOnce()
+      expect(JSON.parse(warning.mock.calls[0][0])).toEqual({
+        event: 'health.database_probe_failed',
+        reason: 'upstream_response',
+        elapsedMs: expect.any(Number),
+        upstreamStatus: 503,
+      })
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it('distinguishes a timeout from an SDK transport error', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(
+      AbortSignal.abort(new DOMException('Deadline exceeded', 'TimeoutError')),
+    )
+    try {
+      const { client } = fakeClient(Promise.resolve({
+        error: { message: 'private transport details' },
+        status: 0,
+      }))
+      await expect(probeDatabase(() => client, 5)).resolves.toBe('unreachable')
+      expect(warning).toHaveBeenCalledOnce()
+      expect(JSON.parse(warning.mock.calls[0][0])).toEqual({
+        event: 'health.database_probe_failed',
+        reason: 'timeout',
+        elapsedMs: expect.any(Number),
+      })
+    } finally {
+      timeout.mockRestore()
+      warning.mockRestore()
+    }
   })
 })
 
