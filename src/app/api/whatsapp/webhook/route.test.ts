@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { __resetRateLimitForTests, RATE_LIMITS } from '@/lib/rate-limit'
 
 // Shared, hoisted state the module mocks close over. Reset per test.
 const h = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ const h = vi.hoisted(() => ({
     /** Patches applied to an existing `contacts` row. */
     contactUpdates: [] as Record<string, unknown>[],
     verificationConfigs: [] as { id: string; verify_token: string | null }[],
+    verificationLookups: 0,
     whatsappConfigLookups: [] as { columns: string; value: unknown }[],
     configRegisteredAt: '2026-01-01T00:00:00.000Z' as string | null,
     configUpdates: [] as { patch: Record<string, unknown>; filters: [string, string, unknown][] }[],
@@ -65,8 +67,10 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'whatsapp_config':
           return {
             select: (columns: string) => ({
-              then: (resolve: (r: unknown) => unknown) =>
-                resolve({ data: h.state.verificationConfigs, error: null }),
+              then: (resolve: (r: unknown) => unknown) => {
+                h.state.verificationLookups++
+                return resolve({ data: h.state.verificationConfigs, error: null })
+              },
               eq: (_column: string, value: unknown) => {
                 h.state.whatsappConfigLookups.push({ columns, value })
                 return Promise.resolve({
@@ -1390,13 +1394,19 @@ describe('inbound webhook: first_inbound_message fires once', () => {
 
 
 describe('GET /api/whatsapp/webhook verification', () => {
-  function verificationRequest(token: string) {
+  beforeEach(() => {
+    __resetRateLimitForTests()
+    h.state.verificationLookups = 0
+  })
+
+  function verificationRequest(token: string, duplicate?: string) {
     const url = new URL('http://localhost/api/whatsapp/webhook')
     url.search = new URLSearchParams({
       'hub.mode': 'subscribe',
       'hub.challenge': 'mock-meta-challenge',
       'hub.verify_token': token,
     }).toString()
+    if (duplicate) url.searchParams.append(duplicate, '')
     return new Request(url)
   }
 
@@ -1407,6 +1417,8 @@ describe('GET /api/whatsapp/webhook verification', () => {
 
     expect(res.status).toBe(200)
     expect(res.headers.get('Content-Type')).toBe('text/plain')
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(await res.text()).toBe('mock-meta-challenge')
     expect(h.state.afterCallbacks).toHaveLength(0)
   })
@@ -1436,5 +1448,26 @@ describe('GET /api/whatsapp/webhook verification', () => {
     expect(res).toMatchObject({ init: { status: 403 } })
     expect(h.state.afterCallbacks).toHaveLength(0)
     expect(h.state.configUpdates).toHaveLength(0)
+  })
+
+  it.each(['hub.mode', 'hub.challenge', 'hub.verify_token'])(
+    'rejects a second %s before reading configuration',
+    async (parameter) => {
+      const res = await GET(verificationRequest('plain-token', parameter))
+      expect(res).toMatchObject({ init: { status: 400 } })
+      expect(h.state.verificationLookups).toBe(0)
+    },
+  )
+
+  it('allows the configured verification budget before rejecting further lookups', async () => {
+    const { limit } = RATE_LIMITS.whatsappWebhookVerification
+    for (let attempt = 0; attempt < limit; attempt++) {
+      const res = await GET(verificationRequest('test-verification-token'))
+      expect(res).toMatchObject({ init: { status: 403 } })
+    }
+
+    const res = await GET(verificationRequest('test-verification-token'))
+    expect(res).toMatchObject({ init: { status: 429 } })
+    expect(h.state.verificationLookups).toBe(limit)
   })
 })
