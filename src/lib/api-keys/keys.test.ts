@@ -11,7 +11,9 @@ describe('generateApiKey', () => {
   it('returns a prefixed plaintext, a hash, and a display prefix', () => {
     const { plaintext, hash, prefix } = generateApiKey();
     expect(plaintext.startsWith(API_KEY_PREFIX)).toBe(true);
-    expect(plaintext.length).toBeGreaterThan(API_KEY_PREFIX.length + 20);
+    const body = plaintext.slice(API_KEY_PREFIX.length);
+    expect(body).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(Buffer.from(body, 'base64url')).toHaveLength(32);
     // SHA-256 hex is 64 chars.
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     // Display prefix is the literal prefix + 8 body chars.
