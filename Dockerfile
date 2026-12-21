@@ -71,7 +71,7 @@ COPY --chown=65532:65532 scripts/container-health.cjs ./container-health.cjs
 
 USER 65532:65532
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/node", "/app/container-health.cjs"]
 ENTRYPOINT ["/usr/local/bin/node"]
 CMD ["server.js"]
