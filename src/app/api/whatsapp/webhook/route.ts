@@ -37,6 +37,7 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { checkRateLimit, getClientIp, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -163,13 +164,18 @@ interface WhatsAppWebhookEntry {
   }>
 }
 
+function getSingleQueryParam(params: URLSearchParams, name: string): string | null {
+  const values = params.getAll(name)
+  return values.length === 1 ? values[0] : null
+}
+
 // GET - Webhook verification
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
-    const mode = searchParams.get('hub.mode')
-    const challenge = searchParams.get('hub.challenge')
-    const verifyToken = searchParams.get('hub.verify_token')
+    const mode = getSingleQueryParam(searchParams, 'hub.mode')
+    const challenge = getSingleQueryParam(searchParams, 'hub.challenge')
+    const verifyToken = getSingleQueryParam(searchParams, 'hub.verify_token')
 
     if (mode !== 'subscribe' || !challenge || !verifyToken) {
       return NextResponse.json(
@@ -178,6 +184,13 @@ export async function GET(request: Request) {
       )
     }
 
+    // Verification does a privileged lookup and may decrypt several tokens.
+    const limit = checkRateLimit(
+      `whatsapp-webhook-verification:${getClientIp(request)}`,
+      RATE_LIMITS.whatsappWebhookVerification,
+    )
+    if (!limit.success) return rateLimitResponse(limit)
+
     const admin = supabaseAdmin()
     // Fetch all whatsapp configs to check verify tokens
     const { data: configs, error: configError } = await admin
@@ -185,7 +198,7 @@ export async function GET(request: Request) {
       .select('id, verify_token')
 
     if (configError || !configs) {
-      console.error('Error fetching configs for verification:', configError)
+      console.error('[webhook] verification config lookup failed')
       return NextResponse.json(
         { error: 'Verification failed' },
         { status: 403 }
@@ -225,7 +238,11 @@ export async function GET(request: Request) {
       // Return challenge as plain text
       return new Response(challenge, {
         status: 200,
-        headers: { 'Content-Type': 'text/plain' },
+        headers: {
+          'Content-Type': 'text/plain',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       })
     }
 
@@ -233,8 +250,8 @@ export async function GET(request: Request) {
       { error: 'Verification token mismatch' },
       { status: 403 }
     )
-  } catch (error) {
-    console.error('Error in webhook GET verification:', error)
+  } catch {
+    console.error('[webhook] verification failed unexpectedly')
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
