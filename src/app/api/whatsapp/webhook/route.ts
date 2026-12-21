@@ -1,6 +1,6 @@
 import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
+import { decrypt } from '@/lib/whatsapp/encryption'
 import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
 import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
@@ -192,10 +192,11 @@ export async function GET(request: Request) {
     if (!limit.success) return rateLimitResponse(limit)
 
     const admin = supabaseAdmin()
-    // Fetch all whatsapp configs to check verify tokens
+    // Read both current and legacy tokens. Ciphertext upgrades run through
+    // the operator's re-encryption command, outside this public GET.
     const { data: configs, error: configError } = await admin
       .from('whatsapp_config')
-      .select('id, verify_token')
+      .select('verify_token')
 
     if (configError || !configs) {
       console.error('[webhook] verification config lookup failed')
@@ -205,10 +206,7 @@ export async function GET(request: Request) {
       )
     }
 
-    for (const { id, verify_token: ciphertext } of configs as {
-      id: string
-      verify_token: string | null
-    }[]) {
+    for (const { verify_token: ciphertext } of configs as { verify_token: string | null }[]) {
       if (!ciphertext) continue
       let storedToken: string
       try {
@@ -219,22 +217,6 @@ export async function GET(request: Request) {
       }
       if (!verifyTokenMatches(storedToken, verifyToken)) continue
 
-      if (isLegacyFormat(ciphertext)) {
-        // Upgrade the stored token, not request data. Match the old
-        // ciphertext atomically so a concurrent rotation wins.
-        after(async () => {
-          try {
-            const { error } = await admin
-              .from('whatsapp_config')
-              .update({ verify_token: encrypt(storedToken) })
-              .eq('id', id)
-              .eq('verify_token', ciphertext)
-            if (error) console.warn('[webhook] verify_token GCM upgrade failed')
-          } catch {
-            console.warn('[webhook] verify_token GCM upgrade failed')
-          }
-        })
-      }
       // Return challenge as plain text
       return new Response(challenge, {
         status: 200,

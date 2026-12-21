@@ -39,9 +39,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 1. **Add the new key.** Keep `ENCRYPTION_KEY` as it is and set
    `ENCRYPTION_KEYS=2:<new key>` in `.env.local` (or your host's
-   environment settings). Restart the app. New saves now use key 2,
-   and WhatsApp tokens move to key 2 on their own the next time they
-   are used.
+   environment settings). Restart the app. New saves use key 2.
 2. **Re-encrypt what is already stored.** The script needs Node 22.12
    or newer (it runs TypeScript through Node's type stripping) and
    stops with a message on older versions. From a checkout of the same
@@ -61,6 +59,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    value is listed by table, row id and column, and the script exits
    with code 1; that row cannot be decrypted with any configured key and
    needs to be saved again in the dashboard.
+   The public Meta verification callback only reads stored verify tokens.
+   Use this command to upgrade legacy verify-token ciphertext without
+   changing the token configured in Meta.
 3. **Retire the old key.** Once a real run reports `rotated 0` and
    `failed 0` everywhere, remove `ENCRYPTION_KEY` (and any `1:` entry)
    so only `ENCRYPTION_KEYS=2:<new key>` remains, then restart.
