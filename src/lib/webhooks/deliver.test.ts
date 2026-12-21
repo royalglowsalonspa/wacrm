@@ -17,6 +17,7 @@ vi.mock('@/lib/webhooks/ssrf', () => ({
 }));
 
 import { dispatchWebhookEvent, MAX_CONSECUTIVE_FAILURES } from './deliver';
+import { verifySignatureHeader } from './sign';
 import { isDeliverableUrl } from './ssrf';
 
 interface Row {
@@ -87,8 +88,23 @@ describe('dispatchWebhookEvent', () => {
     expect(opts.redirect).toBe('manual');
     expect(opts.headers['X-Wacrm-Event']).toBe('message.received');
     expect(opts.headers['X-Wacrm-Signature']).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
-    // Payload carries a dedupe id.
-    expect(JSON.parse(opts.body).id).toMatch(/[0-9a-f-]{36}/);
+    const headers = new Headers(opts.headers);
+    expect(headers.has('authorization')).toBe(false);
+    expect(
+      verifySignatureHeader(
+        headers.get('X-Wacrm-Signature')!,
+        opts.body,
+        's1',
+        Math.floor(Date.now() / 1000),
+      )
+    ).toBe(true);
+    expect(JSON.parse(opts.body)).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      event: 'message.received',
+      occurred_at: expect.any(String),
+      account_id: 'acct-1',
+      data: { x: 1 },
+    });
     expect(calls.updates[0]).toMatchObject({ id: 'a', payload: { failure_count: 0 } });
     expect(calls.rpcs).toHaveLength(0);
   });

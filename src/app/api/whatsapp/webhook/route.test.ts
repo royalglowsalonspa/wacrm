@@ -265,8 +265,6 @@ vi.mock('@supabase/supabase-js', () => ({
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: () => 'plain-token',
-  encrypt: (v: string) => v,
-  isLegacyFormat: (ciphertext: string) => ciphertext === 'legacy-verify-token',
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getMediaUrl: vi.fn(),
@@ -1423,21 +1421,14 @@ describe('GET /api/whatsapp/webhook verification', () => {
     expect(h.state.afterCallbacks).toHaveLength(0)
   })
 
-  it('upgrades a matching legacy token only if its prior ciphertext is still stored', async () => {
+  it('accepts a matching legacy token without writing configuration', async () => {
     h.state.verificationConfigs = [{ id: 'cfg-1', verify_token: 'legacy-verify-token' }]
 
     const res = await GET(verificationRequest('plain-token'))
-
     expect(res.status).toBe(200)
-    expect(h.state.afterCallbacks).toHaveLength(1)
-    await h.state.afterCallbacks[0]()
-    expect(h.state.configUpdates).toEqual([{
-      patch: { verify_token: 'plain-token' },
-      filters: [
-        ['eq', 'id', 'cfg-1'],
-        ['eq', 'verify_token', 'legacy-verify-token'],
-      ],
-    }])
+    expect(await res.text()).toBe('mock-meta-challenge')
+    expect(h.state.afterCallbacks).toHaveLength(0)
+    expect(h.state.configUpdates).toHaveLength(0)
   })
 
   it('does not schedule a write for a token that fails verification', async () => {
