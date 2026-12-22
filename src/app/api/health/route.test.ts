@@ -14,6 +14,7 @@ vi.mock('@/lib/flows/admin-client', () => ({
     const builder = {
       select: () => builder,
       limit: () => builder,
+      retry: () => builder,
       abortSignal: () =>
         db.outcome instanceof Error ? Promise.reject(db.outcome) : Promise.resolve(db.outcome),
     }

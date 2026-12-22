@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { SupabaseClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
 import { buildHealthReport, cacheProbe, probeDatabase } from './report'
 
@@ -12,6 +12,10 @@ function fakeClient(result: Promise<{ error: unknown; status?: number }>) {
     },
     limit: (n: number) => {
       calls.push(['limit', n])
+      return builder
+    },
+    retry: (enabled: boolean) => {
+      calls.push(['retry', enabled])
       return builder
     },
     abortSignal: (signal: AbortSignal) => {
@@ -34,6 +38,7 @@ describe('probeDatabase', () => {
     await expect(probeDatabase(() => client)).resolves.toBe('ok')
     expect(calls).toContainEqual(['select', 'id', { head: true }])
     expect(calls).toContainEqual(['limit', 1])
+    expect(calls).toContainEqual(['retry', false])
   })
 
   it('reports unreachable when the query returns an error', async () => {
@@ -63,11 +68,12 @@ describe('probeDatabase', () => {
   it('logs an upstream status without logging the upstream error body', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const { client } = fakeClient(Promise.resolve({
+      const { client, calls } = fakeClient(Promise.resolve({
         error: { message: 'private upstream details' },
         status: 503,
       }))
       await expect(probeDatabase(() => client)).resolves.toBe('unreachable')
+      expect(calls.filter(([kind]) => kind === 'abortSignal')).toHaveLength(1)
       expect(warning).toHaveBeenCalledOnce()
       expect(JSON.parse(warning.mock.calls[0][0])).toEqual({
         event: 'health.database_probe_failed',
@@ -91,8 +97,13 @@ describe('probeDatabase', () => {
         status: 0,
       }))
       await expect(probeDatabase(() => client, 5)).resolves.toBe('unreachable')
-      expect(warning).toHaveBeenCalledOnce()
+      expect(warning).toHaveBeenCalledTimes(2)
       expect(JSON.parse(warning.mock.calls[0][0])).toEqual({
+        event: 'health.database_probe_retry',
+        reason: 'timeout',
+        elapsedMs: expect.any(Number),
+      })
+      expect(JSON.parse(warning.mock.calls[1][0])).toEqual({
         event: 'health.database_probe_failed',
         reason: 'timeout',
         elapsedMs: expect.any(Number),
@@ -101,6 +112,38 @@ describe('probeDatabase', () => {
       timeout.mockRestore()
       warning.mockRestore()
     }
+  })
+
+  it('accepts a successful SDK response beyond the old two-second deadline', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      expect(init?.method).toBe('HEAD')
+      await new Promise((resolve) => setTimeout(resolve, 2_100))
+      init?.signal?.throwIfAborted()
+      return new Response(null, { status: 200 })
+    })
+    const client = createClient('https://example.test', 'test-key', { global: { fetch } })
+    await expect(probeDatabase(() => client)).resolves.toBe('ok')
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('recovers from a timed-out SDK request using a fresh signal', async () => {
+    const signals: AbortSignal[] = []
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('Expected a probe deadline')
+      signals.push(signal)
+      if (signals.length === 1) {
+        // Keep the event loop alive while the native abort timer expires.
+        await new Promise((resolve) => setTimeout(resolve, 35))
+        signal.throwIfAborted()
+      }
+      return new Response(null, { status: 200 })
+    })
+    const client = createClient('https://example.test', 'test-key', { global: { fetch } })
+    await expect(probeDatabase(() => client, 20)).resolves.toBe('ok')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1]).not.toBe(signals[0])
   })
 })
 

@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { setTimeout as delay } from 'node:timers/promises'
 
-export const DATABASE_PROBE_TIMEOUT_MS = 2_000
+// A Supabase gateway response can take almost 2s before network and TLS time.
+// Allow 3s per attempt and one fresh attempt for transport failures, within 6.2s.
+export const DATABASE_PROBE_TIMEOUT_MS = 3_000
+const DATABASE_PROBE_RETRY_DELAY_MS = 200
 export const DATABASE_PROBE_CACHE_MS = 5_000
 
 export type DatabaseStatus = 'ok' | 'unreachable'
@@ -16,47 +20,75 @@ export async function probeDatabase(
   timeoutMs: number = DATABASE_PROBE_TIMEOUT_MS,
 ): Promise<DatabaseStatus> {
   const started = performance.now()
-  const signal = AbortSignal.timeout(timeoutMs)
   let client: SupabaseClient
   try {
     client = getClient()
   } catch {
-    logDatabaseProbeFailure('client_initialization', started)
+    logDatabaseProbeEvent('health.database_probe_failed', started, { reason: 'client_initialization' })
     return 'unreachable'
   }
 
+  let failure = await attemptDatabaseProbe(client, timeoutMs)
+  // Retry only a read-only HEAD probe whose request never completed. An actual
+  // HTTP error is surfaced immediately, including credentials and server errors.
+  if (failure && failure.reason !== 'upstream_response') {
+    logDatabaseProbeEvent('health.database_probe_retry', started, failure)
+    await delay(DATABASE_PROBE_RETRY_DELAY_MS)
+    failure = await attemptDatabaseProbe(client, timeoutMs)
+    if (!failure) {
+      console.info(JSON.stringify({
+        event: 'health.database_probe_recovered',
+        elapsedMs: Math.round(performance.now() - started),
+      }))
+    }
+  }
+
+  if (!failure) return 'ok'
+  logDatabaseProbeEvent('health.database_probe_failed', started, failure)
+  return 'unreachable'
+}
+
+type ProbeFailure = {
+  reason: 'client_initialization' | 'timeout' | 'upstream_response' | 'transport'
+  upstreamStatus?: number
+}
+
+async function attemptDatabaseProbe(
+  client: SupabaseClient,
+  timeoutMs: number,
+): Promise<ProbeFailure | null> {
+  const signal = AbortSignal.timeout(timeoutMs)
   try {
     const { error, status } = await client
       .from('accounts')
       .select('id', { head: true })
       .limit(1)
+      // PostgREST retries transport errors with exponential backoff, but an
+      // aborted signal cannot be reused. Own the bounded retry for this probe.
+      .retry(false)
       .abortSignal(signal)
 
-    if (!error) return 'ok'
-    if (signal.aborted) {
-      logDatabaseProbeFailure('timeout', started)
-    } else if (Number.isInteger(status) && status >= 400 && status <= 599) {
-      logDatabaseProbeFailure('upstream_response', started, status)
-    } else {
-      logDatabaseProbeFailure('transport', started)
+    if (signal.aborted) return { reason: 'timeout' }
+    if (!error) return null
+    if (Number.isInteger(status) && status >= 400 && status <= 599) {
+      return { reason: 'upstream_response', upstreamStatus: status }
     }
+    return { reason: 'transport' }
   } catch {
-    logDatabaseProbeFailure(signal.aborted ? 'timeout' : 'transport', started)
+    return { reason: signal.aborted ? 'timeout' : 'transport' }
   }
-  return 'unreachable'
 }
 
-function logDatabaseProbeFailure(
-  reason: 'client_initialization' | 'timeout' | 'upstream_response' | 'transport',
+function logDatabaseProbeEvent(
+  event: 'health.database_probe_failed' | 'health.database_probe_retry',
   started: number,
-  upstreamStatus?: number,
+  failure: ProbeFailure,
 ) {
   // Omit the upstream error body and exception. They may contain private details.
   console.warn(JSON.stringify({
-    event: 'health.database_probe_failed',
-    reason,
+    event,
+    ...failure,
     elapsedMs: Math.round(performance.now() - started),
-    upstreamStatus,
   }))
 }
 
