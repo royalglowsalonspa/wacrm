@@ -9,6 +9,58 @@ Versions follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Pre-1.0, `MINOR` bumps cover new modules; `PATCH` bumps cover bug fixes
 and polish.
 
+## [0.8.2] — 2026-12-28
+
+A security update. Please install it soon.
+
+> **Migration required, in a different order than usual:** update the
+> code and restart the app **first**, then apply
+> `supabase/migrations/071_guard_automation_loops.sql`,
+> `072_same_account_row_links.sql`, `073_former_admin_access.sql` and
+> `074_hide_stored_secrets.sql` in that order. If 074 runs while the old
+> version is still running, sending messages, templates and AI replies
+> stop until the new version is up. Make a database backup before you
+> start.
+>
+> These four files are all you need if you run the `v0.8.0` release from
+> GitHub, which already includes 0.8.1 and migrations up to 070. The app
+> has reported version 0.8.0 since July 2026, so on an older copy check
+> which files you have already applied. If any before 071 are missing,
+> stop the app, update the code, apply every missing file in number
+> order, then start the app.
+
+### What you may notice
+
+- **072 can stop with a message.** It does so when a conversation points
+  to a contact of another account. Nothing is changed in that case. The
+  message shows how to find those conversations; correct them and run
+  072 again.
+- **073 switches off webhooks** made by people who are no longer in the
+  account, and removes open invitations that were not made by a current
+  owner or admin. Switch a webhook on again, or send a new invitation,
+  if you still need it.
+- **API keys now stop when their maker is removed or is no longer an
+  admin.** Existing keys like that keep working, and 073 lists them in a
+  warning so you can revoke the ones you do not need.
+- **Going back to an older version:** 074 hides columns that older
+  versions read. Give that access back in the database before you start
+  an older version.
+
+### Fixed
+
+- Stored tokens and keys can no longer be read or written from the
+  browser, only by the server.
+- Steps of an automation can no longer form a loop, and waiting
+  automations of different accounts now take turns.
+- Conversations, deals, tags, custom fields and replies can only point to
+  rows of their own account.
+- Someone who is removed or is no longer an admin loses their open
+  invitations, webhooks and API keys.
+- Replies from outside servers have a size limit.
+- Updated `es-toolkit`, `hono`, `postcss-selector-parser` and `semver` to
+  versions without known security problems. We found no way to reach the
+  affected code in this app.
+
 ## [0.8.1] — 2026-07-10
 
 Fixes inbound chats fragmenting into multiple threads for the same
