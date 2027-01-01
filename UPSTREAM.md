@@ -19,7 +19,23 @@ GitHub runs scheduled workflows from its default branch. Keeping `dev` as defaul
 
 1. Review the automation's PR into `dev`. Its body and the workflow summary record the latest integrated and proposed upstream SHAs. Verify the integrated SHA at any time with `git fetch origin main dev` followed by `git merge-base origin/main origin/dev`.
 2. Inspect upstream release notes, breaking changes, database changes, and security fixes. The CI workflow tests the PR merge with the lint, typecheck, unit test, and build commands. It replays migrations against isolated Supabase when the PR changes the Supabase tree. On an automated PR, look for the **Royal Glow upstream integration** commit status, which links to the dispatched CI run. GitHub may separately show its approval-required native PR run. [GitHub token trigger rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
-3. Merge with **Create a merge commit** after checks and review. If the PR has conflicts, create `sync/resolve-<upstream-sha>` from `dev`, run `git merge --no-ff origin/main`, resolve and test, and open a replacement PR into `dev` referencing the original. Keep the sync branch reserved for the workflow.
+3. Merge with **Create a merge commit** after checks and review. If the PR has conflicts, create `sync/resolve-<first-seven-characters-of-upstream-sha>` from `dev`, run `git merge --no-ff origin/main`, resolve and test, and open a replacement PR into `dev` referencing the original. Close the superseded PR. The workflow checks the replacement's ancestry before skipping a duplicate. Keep `sync/upstream` reserved for automation.
+
+### Upstream workflow changes
+
+GitHub's Actions token cannot write `.github/workflows/`. When the sync reports a workflow change, review the diff in a trusted local checkout with `origin` pointing to the Royal Glow fork and `upstream` to ArnasDon/wacrm. Use an authenticated maintainer session authorized to update workflows. Confirm that both mirror branches are ancestors of the reviewed revision before pushing. Stop if either ancestry check fails.
+
+```bash
+git fetch origin main sync/upstream
+git fetch upstream main
+git diff origin/main upstream/main -- .github/workflows/
+git merge-base --is-ancestor origin/main upstream/main
+git merge-base --is-ancestor origin/sync/upstream upstream/main
+git push --atomic origin upstream/main:refs/heads/main upstream/main:refs/heads/sync/upstream
+gh workflow run royal-glow-upstream.yml --ref dev
+```
+
+Check the integration PR and CI results. Keep the workflow credentials in the maintainer session.
 
 The old [Royal Glow deployment archive](https://github.com/royalglowsalonspa/wacrm-archive/blob/main/DEPLOYMENT-ORACLE-COOLIFY.md) is a reference with independent history. This fork carries the archive's relevant operations ideas, including hosted Supabase, an ARM64 Docker build, and authenticated background jobs. The active deployment uses the current WACRM schema and Coolify proxy on the existing Mumbai VM.
 

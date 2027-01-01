@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForbiddenError, requireRole, UnauthorizedError } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
 import { POST } from './route'
@@ -9,6 +10,7 @@ vi.mock('@/lib/auth/account', async (importOriginal) => ({
   requireRole: vi.fn(),
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({ sendTemplateMessage: vi.fn() }))
+vi.mock('@/lib/flows/admin-client', () => ({ supabaseAdmin: vi.fn() }))
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: () => 'test-access-token' }))
 vi.mock('@/lib/whatsapp/template-body', () => ({ resolveTemplateRow: vi.fn() }))
 vi.mock('@/lib/rate-limit', () => ({
@@ -34,21 +36,22 @@ function broadcastRequest() {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  vi.mocked(requireRole).mockResolvedValue({
-    accountId: 'account-1',
-    userId: 'user-1',
-    supabase: {
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            single: async () => ({
-              data: { phone_number_id: 'phone-id', access_token: 'ciphertext' },
-              error: null,
-            }),
+  vi.mocked(supabaseAdmin).mockReturnValue({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({
+            data: { phone_number_id: 'phone-id', access_token: 'ciphertext' },
+            error: null,
           }),
         }),
       }),
-    },
+    }),
+  } as unknown as ReturnType<typeof supabaseAdmin>)
+  vi.mocked(requireRole).mockResolvedValue({
+    accountId: 'account-1',
+    userId: 'user-1',
+    supabase: {},
   } as unknown as TestAuth)
   vi.mocked(resolveTemplateRow).mockResolvedValue({
     row: null,
