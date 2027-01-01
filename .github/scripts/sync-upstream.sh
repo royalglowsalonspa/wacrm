@@ -24,11 +24,40 @@ if ! git merge-base --is-ancestor "$main" "$upstream"; then
   exit 1
 fi
 if [ "$main" != "$upstream" ]; then
+  # The Actions token cannot write workflow files. Keep the mirror exact
+  # and require a reviewed fast-forward when upstream changes those files.
+  workflow_files=$(git diff --name-only "$main" "$upstream" -- .github/workflows/)
+  if [ -n "$workflow_files" ]; then
+    {
+      echo '### Maintainer action required'
+      echo 'Review the upstream workflow changes below and fast-forward main and sync/upstream using the procedure in UPSTREAM.md.'
+      printf '\n~~~text\n%s\n~~~\n' "$workflow_files"
+    } >> "$GITHUB_STEP_SUMMARY"
+    echo '::error::Upstream changed GitHub workflows. Follow the reviewed fast-forward steps in UPSTREAM.md.'
+    exit 1
+  fi
   git push origin "$upstream:refs/heads/main"
 fi
 
 if [ "$integrated" = "$upstream" ]; then
   echo 'dev already includes the latest upstream commit.' >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+
+# A reviewed resolution branch already contains the upstream commit. Leave
+# its CI and review in place instead of recreating the conflicting PR.
+resolution="sync/resolve-${upstream:0:7}"
+resolution_pr=$(gh pr list --state open --base dev --head "$resolution" --limit 2 \
+  --json number,headRefOid,isCrossRepository \
+  --jq 'map(select(.isCrossRepository == false)) | if length > 1 then error("multiple resolution PRs") else .[0] | select(.) | [.number, .headRefOid] | @tsv end')
+if [ -n "$resolution_pr" ]; then
+  read -r number head <<< "$resolution_pr"
+  git fetch --no-tags origin "refs/heads/$resolution"
+  if [ "$(git rev-parse FETCH_HEAD)" != "$head" ] || ! git merge-base --is-ancestor "$upstream" "$head"; then
+    echo '::error::The resolution branch does not contain the expected upstream commit. Verify the PR.'
+    exit 1
+  fi
+  printf '\n[Resolution PR #%s](https://github.com/%s/pull/%s) is awaiting CI and review.\n' "$number" "$GH_REPO" "$number" >> "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
 
